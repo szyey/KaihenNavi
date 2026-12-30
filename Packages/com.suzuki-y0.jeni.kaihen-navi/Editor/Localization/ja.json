@@ -537,6 +537,7 @@
   "library.noPackage": "この商品の unitypackage が見つかりません。KonoAsset に保存したファイルを確認してください。",
   "library.package": "取り込む unitypackage",
   "library.import": "プロジェクトに入れる",
+  "library.importConflict": "取り込み後の変更があるため、ファイルの取り消し・やり直しを中止しました。変更を退避してから再試行してください。対象 {0}",
   "library.importBlocked": "このパッケージは取り込めませんでした。プロジェクトにある元のファイルと内容が違う場合は、上書きせず止めます。詳しい理由は Console に表示されます。",
   "library.goTo": "{0}へ",
   "outfit.failed": "服を着せられなかったため、今回の変更を取り消しました。Console の内容を確認してください。",

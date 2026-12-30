@@ -537,6 +537,7 @@
   "library.noPackage": "No unitypackage found for this product. Check the files saved in KonoAsset.",
   "library.package": "unitypackage to import",
   "library.import": "Import into project",
+  "library.importConflict": "Import undo/redo stopped because the project has changed. Back up your edits before retrying. Affected path {0}",
   "library.importBlocked": "Could not import this package. Import stops if it would overwrite existing files with different contents. See Console for details.",
   "library.goTo": "Open {0}",
   "outfit.failed": "The outfit could not be added. This operation was rolled back. See Console for details.",
