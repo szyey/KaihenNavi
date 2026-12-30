@@ -43,6 +43,12 @@ mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 \
     "$src/Features/HairColorMatch.cs" "$here/tests/HairColorMatchTests.cs"
 mono "$out/HairColorMatchTests.exe"
 
+# 色合わせ前の控えとリセット、強さ 0 の動作を確認する。
+mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 -define:INNER_COLOR_ASSET_TESTS \
+    -r:System.Core.dll -out:"$out/HairMatchTests.exe" \
+    "$here/stubs/UnityStubs.cs" "$here/stubs/VrcAndMaStubs.cs" "${files[@]}" "$here/tests/HairMatchTests.cs"
+mono "$out/HairMatchTests.exe"
+
 # 言語ファイルのキーがそろっているか
 python3 - "$src/Localization" <<'EOF'
 import json, sys, os

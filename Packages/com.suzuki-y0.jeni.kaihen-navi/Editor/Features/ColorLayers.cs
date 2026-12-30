@@ -167,15 +167,10 @@ namespace Jeni.KaihenNavi
         internal static Texture2D BakeMain(Material material, System.Func<Color, Color> convert, string undoName)
         {
             const string property = "_MainTex";
-            if (!material.HasProperty(property)) return null;
+            var baked = CreateMainBake(material, convert);
+            if (baked == null) return null;
             var current = material.GetTexture(property) as Texture2D;
-            if (current == null) return null;
-            var source = SourceOf(current) ?? current;
-            var path = NewBakedPath(material, "main");
-            if (path == null) return null;
-            WriteConverted(source, path, convert);
-            var baked = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
-            if (baked == null || baked == current) return baked;
+            if (baked == current) return baked;
             Undo.RecordObject(material, undoName);
             material.SetTexture(property, baked);
             EditorUtility.SetDirty(material);
@@ -183,6 +178,20 @@ namespace Jeni.KaihenNavi
             CollectStale(material, "main", current, stale);
             DeleteUnused(material, stale);
             return baked;
+        }
+
+        /// <summary>複製の作成だけを行う。髪色合わせでは控えの保存が済んでから差し替える。</summary>
+        internal static Texture2D CreateMainBake(Material material, System.Func<Color, Color> convert)
+        {
+            const string property = "_MainTex";
+            if (!material.HasProperty(property)) return null;
+            var current = material.GetTexture(property) as Texture2D;
+            if (current == null) return null;
+            var source = SourceOf(current) ?? current;
+            var path = NewBakedPath(material, "main");
+            if (path == null) return null;
+            WriteConverted(source, path, convert);
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
         /// <summary>色をのせるのをやめて、元のメインの画像に戻す。</summary>
@@ -360,6 +369,8 @@ namespace Jeni.KaihenNavi
 
             var roots = AssetDatabase.FindAssets("t:Material", new[] { "Assets" })
                 .Concat(AssetDatabase.FindAssets(filter, new[] { folder }))
+                // 色合わせ直前に使っていた画像は、元に戻すまで残す。
+                .Concat(AssetDatabase.FindAssets("t:HairMatchBaseline", new[] { WorkFolders.Root }))
                 .Select(AssetDatabase.GUIDToAssetPath)
                 .Where(p => !string.IsNullOrEmpty(p) && !stale.Contains(p)).Distinct().ToArray();
             foreach (var path in AssetDatabase.GetDependencies(roots, false)) used.Add(path);

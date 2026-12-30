@@ -12,7 +12,7 @@ namespace Jeni.KaihenNavi
     /// <summary>
     /// 髪の色を、見本の髪（ほかの髪・シーンで選んだもの・画像ファイル）の色に合わせる。
     /// 色を合わせた画像の複製を作って差し替えるので、元の画像とマテリアルは変わらない。
-    /// 複製の置き場所と「元に戻す」は、色変えの「色をのせる」（ColorLayers）と同じ仕組みを使う。
+    /// 画像の複製は ColorLayers、変更前の控えは HairMatchBaseline を使う。
     /// 計算は HairColorMatch。
     /// </summary>
     internal sealed class HairMatchFeature : FeatureBase
@@ -66,8 +66,6 @@ namespace Jeni.KaihenNavi
         private static bool _showAll;
         private static float _strength = 100f;
         private static bool _copyLook = true;
-        // 影とふちの色を変える前の値（「元の色に戻す」用。画面を開いている間だけ覚える）
-        private static readonly Dictionary<string, Color> LookBaselines = new Dictionary<string, Color>();
         private static Target _target;
         // シーンで選んだものに色の設定がいくつもあるときの候補
         private static List<Target> _candidates = new List<Target>();
@@ -503,6 +501,13 @@ namespace Jeni.KaihenNavi
 
         private void Apply(FeatureContext ctx)
         {
+            // 0 では複製・焼き込み・履歴の追加も行わない。
+            if (_strength <= 0f)
+            {
+                ctx.Tell(L10n.Tr("hairMatch.zero"));
+                return;
+            }
+
             if (_target == null || _target.Points == null)
             {
                 ctx.Tell(L10n.Tr("hairMatch.noTarget"));
@@ -555,6 +560,7 @@ namespace Jeni.KaihenNavi
         /// <summary>マテリアル 1 つぶん。元の画像から色を合わせた複製を作り、複製したマテリアルに差し替える。</summary>
         private static bool Match(FeatureContext ctx, Entry entry, float strength, string undoName)
         {
+            if (strength <= 0f) return false;
             var original = entry.Material;
             var current = MainTexture(original);
             if (current == null) return false;
@@ -571,84 +577,44 @@ namespace Jeni.KaihenNavi
             if (material == null) return false;
             entry.Material = material;
 
-            // 複製したマテリアルは元と同じ画像を指しているので、ここでも元の画像から作られる
-            var baked = ColorLayers.BakeMain(material, c => HairColorMatch.Apply(c, lut, strength), undoName);
-            if (baked == null) return false;
-
-            Undo.RecordObject(material, undoName);
-            if (material.HasProperty(HsvgProperty))
-            {
-                // 色を合わせた画像に色調補正が重なると色がずれるので、補正は無しに戻す（ガンマだけ残す）
-                var v = material.GetVector(HsvgProperty);
-                material.SetVector(HsvgProperty, new Vector4(0f, 1f, 1f, v.w));
-            }
-
-            // ふちや影にメインと同じ画像を使っている髪は、そこにも前の色が残るので差し替える
-            foreach (var slot in SameTextureSlots)
-            {
-                if (!material.HasProperty(slot)) continue;
-                var used = material.GetTexture(slot);
-                if (used != null && (used == current || used == source) && used != baked) material.SetTexture(slot, baked);
-            }
-
-            if (_copyLook && _target.Material != null && strength > 0f)
-            {
-                foreach (var property in LookColors)
-                {
-                    if (!material.HasProperty(property) || !_target.Material.HasProperty(property)) continue;
-                    var key = material.GetInstanceID() + property;
-                    var before = material.GetColor(property);
-                    if (!LookBaselines.ContainsKey(key)) LookBaselines[key] = before;
-                    var sample = _target.Material.GetColor(property);
-                    // 強さに合わせて、元の色から見本の色へ寄せる
-                    var from = LookBaselines[key];
-                    material.SetColor(property, new Color(
-                        from.r + (sample.r - from.r) * strength,
-                        from.g + (sample.g - from.g) * strength,
-                        from.b + (sample.b - from.b) * strength,
-                        from.a + (sample.a - from.a) * strength));
-                }
-            }
-
-            EditorUtility.SetDirty(material);
-            return true;
+            var before = HairMatchBaseline.Find(ctx.Avatar.gameObject, material, true);
+            if (before == null) return false;
+            var baked = ColorLayers.CreateMainBake(material, c => HairColorMatch.Apply(c, lut, strength));
+            return before.Apply(source, baked, _copyLook ? _target.Material : null, strength,
+                SameTextureSlots, LookColors, undoName);
         }
 
         private void Reset(FeatureContext ctx)
         {
+            var materials = Selected().Select(e => e.Material).Distinct().ToList();
+            var baselines = materials.Select(m => HairMatchBaseline.Find(ctx.Avatar.gameObject, m, false))
+                .Where(b => b != null && b.CanRestore).ToList();
+            if (baselines.Count == 0)
+            {
+                ctx.Tell(L10n.Tr("hairMatch.noBaseline"));
+                return;
+            }
+
             var undoName = L10n.Tr("undo.hairMatchReset");
             ctx.BeginEdit();
             UndoHelper.Separate();
             UndoHelper.Begin("hair-match-reset", undoName);
-            foreach (var entry in Selected().ToList())
+            try
             {
-                var material = entry.Material;
-                ColorLayers.ResetMain(material, undoName);
-                foreach (var slot in SameTextureSlots)
-                {
-                    if (!material.HasProperty(slot)) continue;
-                    var used = material.GetTexture(slot) as Texture2D;
-                    var source = used == null ? null : ColorLayers.SourceOf(used);
-                    if (source == null) continue;
-                    Undo.RecordObject(material, undoName);
-                    material.SetTexture(slot, source);
-                    EditorUtility.SetDirty(material);
-                }
-
-                foreach (var property in LookColors)
-                {
-                    Color before;
-                    var key = material.GetInstanceID() + property;
-                    if (!LookBaselines.TryGetValue(key, out before) || !material.HasProperty(property)) continue;
-                    Undo.RecordObject(material, undoName);
-                    material.SetColor(property, before);
-                    EditorUtility.SetDirty(material);
-                    LookBaselines.Remove(key);
-                }
+                int restored = baselines.Count(b => b.Restore(undoName));
+                ctx.Tell(restored == materials.Count ? L10n.Tr("hairMatch.restored") :
+                    L10n.Tr("hairMatch.restoredSome", restored, materials.Count - restored));
             }
-            UndoHelper.End();
-            UndoHelper.Separate();
-            ctx.Tell(L10n.Tr("hairMatch.restored"));
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                ctx.Tell(L10n.Tr("hairMatch.failed", e.Message));
+            }
+            finally
+            {
+                UndoHelper.End();
+                UndoHelper.Separate();
+            }
             SceneView.RepaintAll();
             ctx.Rebuild();
         }
