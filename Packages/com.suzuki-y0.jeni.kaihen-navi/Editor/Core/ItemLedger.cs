@@ -302,13 +302,9 @@ namespace Jeni.KaihenNavi
         /// <summary>振り分けでフォルダを移したとき、台帳のパスを移動先へ書き換える（Ctrl+Z では逆向きに）。</summary>
         internal static void RewritePaths(Func<string, string> map)
         {
-            try
-            {
-                if (!File.Exists(LedgerPath)) return;
-                var packages = ReadPackages();
-                if (RewritePackages(packages, map)) Save(packages);
-            }
-            catch (Exception e) { Warn(e); }
+            if (!File.Exists(LedgerPath)) return;
+            var packages = ReadPackages();
+            if (RewritePackages(packages, map)) Save(packages);
         }
 
         /// <summary>assetPaths・prefabs・commonFolder を書き換える。変わったものがあれば true。</summary>

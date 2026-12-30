@@ -29,6 +29,10 @@ namespace Jeni.KaihenNavi
         [SerializeField] private List<string> created = new List<string>();
         [SerializeField] private bool applied;
         [SerializeField] private long order;
+        [SerializeField] private List<string> sourceGuids = new List<string>();
+        [SerializeField] private List<string> shopGuids = new List<string>();
+        [SerializeField] private List<string> createdGuids = new List<string>();
+        [SerializeField] private bool needsRetry;
         [NonSerialized] private bool observed;
 
         /// <summary>移動・戻しが終わったあとに、画面へ知らせる。</summary>
@@ -42,14 +46,17 @@ namespace Jeni.KaihenNavi
         {
             var journal = CreateInstance<ImportSortUndo>();
             journal.hideFlags = HideFlags.HideAndDontSave;
-            journal.createFolders = createFolders ?? new List<string>();
-            journal.moves = moves ?? new List<SortMove>();
-            journal.shops = shops ?? new List<string>();
+            journal.createFolders = (createFolders ?? new List<string>()).ToList();
+            // 呼び出し側の変更やロールバックで当初の計画を失わない。
+            journal.moves = (moves ?? new List<SortMove>()).Select(m => new SortMove { from = m.from, to = m.to }).ToList();
+            journal.sourceGuids = journal.moves.Select(m => AssetDatabase.AssetPathToGUID(m.from)).ToList();
+            journal.shops = (shops ?? new List<string>()).Distinct().ToList();
+            journal.shopGuids = journal.shops.Select(path => AssetDatabase.AssetPathToGUID(path)).ToList();
             journal.order = DateTime.UtcNow.Ticks;
-            var error = journal.Forward();
+            var error = journal.Apply(true);
             if (error != null)
             {
-                DestroyImmediate(journal);
+                if (!journal.needsRetry) DestroyImmediate(journal);
                 if (Changed != null) Changed();
                 return error;
             }
@@ -66,92 +73,166 @@ namespace Jeni.KaihenNavi
             return null;
         }
 
+        private const string RetryMenu = "Assets/かいへんナビ/振り分けの移動を再試行";
+
+        [MenuItem(RetryMenu, true, 1201)]
+        private static bool CanRetry()
+        {
+            return Resources.FindObjectsOfTypeAll<ImportSortUndo>().Any(j => j.needsRetry);
+        }
+
+        [MenuItem(RetryMenu, false, 1201)]
         private static void Replay()
         {
-            var journals = Resources.FindObjectsOfTypeAll<ImportSortUndo>().Where(j => j.applied != j.observed).ToList();
+            var journals = Resources.FindObjectsOfTypeAll<ImportSortUndo>()
+                .Where(j => j.needsRetry || j.applied != j.observed).ToList();
             if (journals.Count == 0) return;
-            // 戻すときは新しい順、やり直すときは古い順
+            // 元のパスに依存する次の操作は、先の操作が成功してから実行する。
             foreach (var journal in journals.Where(j => !j.applied).OrderByDescending(j => j.order)
                 .Concat(journals.Where(j => j.applied).OrderBy(j => j.order)))
             {
-                try
+                var error = journal.Apply(journal.applied);
+                if (error != null)
                 {
-                    var error = journal.applied ? journal.Forward() : journal.Backward();
-                    if (error != null) Debug.LogWarning("[KaihenNavi] " + error);
+                    journal.needsRetry = true;
+                    Debug.LogWarning("[KaihenNavi] " + error + "\n" + L10n.Tr("sort.retry", RetryMenu));
+                    break;
                 }
-                catch (Exception e) { Debug.LogWarning("[KaihenNavi] Import sort undo: " + e.Message); }
+                journal.needsRetry = false;
                 journal.observed = journal.applied;
             }
             if (Changed != null) Changed();
         }
 
-        /// <summary>移す。途中で失敗したら、そこまでを戻して理由を返す。</summary>
-        private string Forward()
+        // 途中まで移動していても、各フォルダの GUID から残りを決め直す。
+        private List<SortMove> Plan(bool forward)
         {
-            created.Clear();
-            removed.Clear();
-            var done = new List<SortMove>();
+            var remaining = new List<SortMove>();
+            for (int i = 0; i < moves.Count; i++)
+            {
+                var m = moves[i];
+                var from = forward ? m.from : m.to;
+                var to = forward ? m.to : m.from;
+                var guid = i < sourceGuids.Count ? sourceGuids[i] : null;
+                if (string.IsNullOrEmpty(guid)) throw new IOException(L10n.Tr("sort.missing", from));
+                if (AssetDatabase.IsValidFolder(to) && AssetDatabase.AssetPathToGUID(to) == guid) continue;
+                if (Directory.Exists(to) || File.Exists(to) || File.Exists(to + ".meta"))
+                    throw new IOException(L10n.Tr("sort.exists", to));
+                if (!AssetDatabase.IsValidFolder(from) || AssetDatabase.AssetPathToGUID(from) != guid)
+                    throw new IOException(L10n.Tr("sort.missing", from));
+                remaining.Add(m);
+            }
+            if (!forward)
+            {
+                // 同名の別ショップが再作成されていたら、そこへ混ぜない。
+                foreach (var folder in removed)
+                {
+                    int index = shops.IndexOf(folder.path);
+                    if (Directory.Exists(folder.path) && index >= 0 && index < shopGuids.Count &&
+                        shopGuids[index] == AssetDatabase.AssetPathToGUID(folder.path)) continue;
+                    if (Directory.Exists(folder.path) || File.Exists(folder.path) || File.Exists(folder.path + ".meta"))
+                        throw new IOException(L10n.Tr("sort.exists", folder.path));
+                }
+                remaining.Reverse();
+            }
+            return remaining;
+        }
+
+        private string Apply(bool forward)
+        {
+            bool started = false;
             try
+            {
+                var remaining = Plan(forward);
+                started = true;
+                Move(remaining, forward);
+                return null;
+            }
+            catch (Exception e)
+            {
+                var reason = L10n.Tr(forward ? "sort.failed" : "sort.undoFailed", e.Message);
+                if (!started) return reason;
+                try { Move(Plan(!forward), !forward); }
+                catch (Exception rollback)
+                {
+                    needsRetry = true;
+                    reason += "\n" + rollback.Message + "\n" + L10n.Tr("sort.retry", RetryMenu);
+                }
+                return reason;
+            }
+        }
+
+        private void Move(List<SortMove> remaining, bool forward)
+        {
+            if (forward)
             {
                 foreach (var folder in createFolders)
                 {
                     if (AssetDatabase.IsValidFolder(folder)) continue;
                     WorkFolders.Ensure(folder);
-                    created.Add(folder);
+                    int index = created.IndexOf(folder);
+                    var guid = AssetDatabase.AssetPathToGUID(folder);
+                    if (index < 0) { created.Add(folder); createdGuids.Add(guid); }
+                    else createdGuids[index] = guid;
                 }
-                foreach (var move in moves)
+            }
+            else
+            {
+                foreach (var folder in removed)
                 {
-                    if (!AssetDatabase.IsValidFolder(move.from)) throw new IOException(L10n.Tr("sort.missing", move.from));
-                    if (Directory.Exists(move.to) || File.Exists(move.to)) throw new IOException(L10n.Tr("sort.exists", move.to));
-                    var error = AssetDatabase.MoveAsset(move.from, move.to);
-                    if (!string.IsNullOrEmpty(error)) throw new IOException(error);
-                    done.Add(move);
+                    if (Directory.Exists(folder.path)) continue;
+                    if (File.Exists(folder.path) || File.Exists(folder.path + ".meta"))
+                        throw new IOException(L10n.Tr("sort.exists", folder.path));
+                    Directory.CreateDirectory(folder.path);
+                    if (!string.IsNullOrEmpty(folder.meta)) File.WriteAllText(folder.path + ".meta", folder.meta);
+                    AssetDatabase.ImportAsset(folder.path, ImportAssetOptions.ForceSynchronousImport);
                 }
-                // 空になったショップのフォルダだけを消す（以前の取り込みが残っていれば残す）
-                foreach (var shop in shops)
+            }
+
+            foreach (var move in remaining)
+            {
+                var from = forward ? move.from : move.to;
+                var to = forward ? move.to : move.from;
+                var parent = Path.GetDirectoryName(to);
+                if (!string.IsNullOrEmpty(parent)) WorkFolders.Ensure(parent.Replace('\\', '/'));
+                var error = AssetDatabase.MoveAsset(from, to);
+                if (!string.IsNullOrEmpty(error)) throw new IOException(error);
+            }
+
+            if (forward)
+            {
+                for (int i = 0; i < shops.Count; i++)
                 {
+                    string shop = shops[i];
+                    if (i >= shopGuids.Count || string.IsNullOrEmpty(shopGuids[i]) ||
+                        AssetDatabase.AssetPathToGUID(shop) != shopGuids[i]) continue;
                     if (!Directory.Exists(shop) || Directory.EnumerateFileSystemEntries(shop).Any()) continue;
                     var meta = File.Exists(shop + ".meta") ? File.ReadAllText(shop + ".meta") : null;
-                    AssetDatabase.DeleteAsset(shop);
+                    if (!AssetDatabase.DeleteAsset(shop)) throw new IOException(shop);
+                    removed.RemoveAll(f => f.path == shop);
                     removed.Add(new RemovedFolder { path = shop, meta = meta });
                 }
-                FollowPaths(done, true);
-                return null;
             }
-            catch (Exception e)
+            else
             {
-                moves = done;
-                try { Backward(); } catch (Exception inner) { Debug.LogWarning("[KaihenNavi] Import sort rollback: " + inner.Message); }
-                return L10n.Tr("sort.failed", e.Message);
+                for (int i = created.Count - 1; i >= 0; i--)
+                {
+                    string folder = created[i];
+                    if (i >= createdGuids.Count || string.IsNullOrEmpty(createdGuids[i]) ||
+                        AssetDatabase.AssetPathToGUID(folder) != createdGuids[i]) continue;
+                    if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any() &&
+                        !AssetDatabase.DeleteAsset(folder)) throw new IOException(folder);
+                }
             }
-        }
 
-        /// <summary>元の場所へ戻す。消したショップのフォルダは同じ .meta（同じ GUID）で作り直す。</summary>
-        private string Backward()
-        {
-            var errors = new List<string>();
-            foreach (var folder in removed)
+            // 一部だけ台帳に反映済みの場合も、全件を同じ向きにそろえる。
+            FollowPaths(moves, forward);
+            if (!forward)
             {
-                if (Directory.Exists(folder.path)) continue;
-                Directory.CreateDirectory(folder.path);
-                if (!string.IsNullOrEmpty(folder.meta)) File.WriteAllText(folder.path + ".meta", folder.meta);
-                AssetDatabase.ImportAsset(folder.path, ImportAssetOptions.ForceSynchronousImport);
+                created.Clear();
+                createdGuids.Clear();
+                removed.Clear();
             }
-            var back = new List<SortMove>();
-            foreach (var move in Enumerable.Reverse(moves))
-            {
-                if (!AssetDatabase.IsValidFolder(move.to) || Directory.Exists(move.from)) { errors.Add(move.to); continue; }
-                var parent = Path.GetDirectoryName(move.from);
-                if (!string.IsNullOrEmpty(parent)) WorkFolders.Ensure(parent.Replace('\\', '/'));
-                var error = AssetDatabase.MoveAsset(move.to, move.from);
-                if (string.IsNullOrEmpty(error)) back.Add(move);
-                else errors.Add(error);
-            }
-            // 移動のために作った用途フォルダやルートは、空のときだけ消す（あとから入れた物は消さない）
-            foreach (var folder in Enumerable.Reverse(created))
-                if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) AssetDatabase.DeleteAsset(folder);
-            FollowPaths(back, false);
-            return errors.Count == 0 ? null : L10n.Tr("sort.undoFailed", string.Join(", ", errors));
         }
 
         /// <summary>台帳と、取り込みの Undo の控え（Library）のパスを移動に合わせる。</summary>
