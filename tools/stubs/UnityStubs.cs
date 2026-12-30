@@ -813,9 +813,12 @@ namespace UnityEditor
 
     public static class SessionState
     {
-        public static string GetString(string key, string fallback) { return fallback; }
-        public static void SetString(string key, string value) { }
-        public static void EraseString(string key) { }
+        public static readonly System.Collections.Generic.Dictionary<string, string> ValuesForTests =
+            new System.Collections.Generic.Dictionary<string, string>();
+        public static string GetString(string key, string fallback)
+        { return ValuesForTests.ContainsKey(key) ? ValuesForTests[key] : fallback; }
+        public static void SetString(string key, string value) { ValuesForTests[key] = value; }
+        public static void EraseString(string key) { ValuesForTests.Remove(key); }
     }
 
     public struct EditorCurveBinding

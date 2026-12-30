@@ -102,8 +102,41 @@ namespace Jeni.KaihenNavi
             }
 
             var path = folder + "/" + ManifestName;
-            File.WriteAllText(path, JsonUtility.ToJson(manifest, true), new UTF8Encoding(false));
+            if (File.Exists(path) && (old == null || string.IsNullOrEmpty(old.prefab)))
+                throw new InvalidDataException("Invalid avatar manifest: " + path);
+            SaveJson(path, JsonUtility.ToJson(manifest, true), text =>
+            {
+                var data = JsonUtility.FromJson<AvatarManifest>(text);
+                return data != null && data.prefab == manifest.prefab && data.format == manifest.format;
+            });
             AssetDatabase.ImportAsset(path);
+        }
+
+        /// <summary>
+        /// 同じフォルダで書き出しと読み戻しを済ませてから置換する。
+        /// 末尾の ~ は Unity がインポートしない。置換できない環境でも旧ファイルを先に消さない。
+        /// </summary>
+        internal static void SaveJson(string path, string json, System.Func<string, bool> validate)
+        {
+            var temp = path + "." + System.Guid.NewGuid().ToString("N") + "~";
+            var encoding = new UTF8Encoding(false, true);
+            try
+            {
+                var bytes = encoding.GetBytes(json);
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+                var text = File.ReadAllText(temp, encoding);
+                if (text != json || !validate(text)) throw new InvalidDataException("Invalid JSON: " + path);
+                if (File.Exists(path)) File.Replace(temp, path, path + ".previous~");
+                else File.Move(temp, path);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
         }
 
         public static AvatarManifest ReadManifest(string folder)

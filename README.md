@@ -64,3 +64,11 @@ tools/
 - 製品版のビルドはスクリプト定義シンボル `KAIHENNAVI_FULL` を付けると、鍵付き表示が外れます。
 - lilToon の色調補正は `_MainTexHSVG`（色相 -0.5〜0.5、彩度 0〜2、明度 0〜2、ガンマ）を使います。lilToon 以外は `_Color` のみ変更します。
 - 脱ぎ着メニューは MA の `ModularAvatarMenuInstaller` / `ModularAvatarMenuItem` / `ModularAvatarObjectToggle` で生成します。
+
+## 商品台帳とアバター情報の保存
+
+- 商品から取り込んだパッケージは、商品 ID と商品内の相対ファイル名で区別します。手動でリンク先を変更しても、次回の取り込み先は変わりません。旧形式の行や別商品の同名ファイルは自動で統合しません。
+- Unity から直接取り込んだ場合は、商品からの取り込みと別の行になり、パッケージ名と記録したファイル一覧が一致する場合だけ同じ行を更新します。
+- `Assets/KaihenNavi/Ledger/items.json` と各フォルダの `avatar.json` は、保存前に一時ファイルを読み戻します。置き換えに成功すると、直前の版を同じ場所の `items.json.previous~` または `avatar.json.previous~` に残します。初回保存には前の版がありません。
+
+復旧時は Unity を閉じ、プロジェクト全体の控えを取ります。該当する JSON と `.previous~` の中身を比較し、必要なら前の版を元のファイル名にコピーします。`.meta` は維持してください。もう一度 Unity を開き、商品リンクやアバターの参照先を確認します。

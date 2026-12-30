@@ -322,6 +322,15 @@ namespace Jeni.KaihenNavi
             return files.OrderBy(p => p, StringComparer.Ordinal).ToList();
         }
 
+        /// <summary>Packages で確認したファイルの、商品内の相対名だけを台帳に残す。</summary>
+        internal static string ArchiveName(KonoAssetItem item, string path)
+        {
+            var prefix = Path.GetFullPath(Path.Combine(_root, "data", item.id)) + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(path);
+            if (!full.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidDataException("Unknown archive location");
+            return full.Substring(prefix.Length).Replace('\\', '/');
+        }
+
         private static void ListPackageFiles(string directory, List<string> files)
         {
             if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return;

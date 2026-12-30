@@ -68,6 +68,71 @@ internal static class KonoAssetChecks
         var found = (bool)typeof(PartGuesser).GetMethod("TryMatch", PrivateStatic).Invoke(null, args);
         return found ? (BodyPart?)args[1] : null;
     }
+    private static void LedgerChecks()
+    {
+        var legacy = new LedgerPackage { packageName = "Shared", konoAssetId = "one" };
+        var rows = new List<LedgerPackage> { legacy };
+        var first = ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/A.mat" }, "one", "A/Shared.unitypackage");
+        var second = ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/B.mat" }, "two", "A/Shared.unitypackage");
+        Check(rows.Count == 3 && legacy.assetPaths.Count == 0 && first.konoAssetId == "one" && second.konoAssetId == "two",
+            "Same-name products and an unverified legacy record remain independent");
+        var firstKey = ItemLedger.LinkKey(first);
+        Check(firstKey != ItemLedger.LinkKey(second) && firstKey != ItemLedger.LinkKey(legacy), "Independent link Undo identities");
+        first.konoAssetId = "manual";
+        first.konoAssetManual = true;
+        var again = ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/C.mat" }, "one", "A/Shared.unitypackage");
+        Check(again == first && again.konoAssetId == "manual" && ItemLedger.LinkKey(again) == firstKey &&
+            again.assetPaths.SequenceEqual(new[] { "Assets/A.mat", "Assets/C.mat" }) &&
+            second.assetPaths.SequenceEqual(new[] { "Assets/B.mat" }), "Reimport preserves a manual link and updates only its source");
+        var variant = ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/D.mat" }, "one", "B/Shared.unitypackage");
+        Check(variant != first && rows.Count == 4, "Another package in the same product is separate");
+        var outside = ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/A.mat" }, "", "");
+        Check(outside != first && outside == ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/A.mat" }, "", ""),
+            "Direct repeat needs matching files and does not overwrite an identified source");
+        Check(outside != ItemLedger.RecordImport(rows, "Shared", new List<string> { "Assets/B.mat" }, "", ""),
+            "A direct import with a different file set is a new record");
+
+        var finish = typeof(ItemLedger).GetMethod("Completed", PrivateStatic);
+        var keys = new[] { "KaihenNavi.ItemLedger.Pending", "KaihenNavi.ItemLedger.ImportProduct", "KaihenNavi.ItemLedger.ImportArchive" };
+        var read = UnityEngine.JsonUtility.DeserializeForTests;
+        try
+        {
+            foreach (var key in keys) UnityEditor.SessionState.SetString(key, "pending");
+            finish.Invoke(null, new object[] { "Other" });
+            Check(keys.All(k => UnityEditor.SessionState.GetString(k, "") == ""), "Early exit clears pending identity");
+            foreach (var key in keys) UnityEditor.SessionState.SetString(key, "pending");
+            UnityEngine.JsonUtility.DeserializeForTests = (json, type) => { throw new IOException("broken pending state"); };
+            finish.Invoke(null, new object[] { "Shared" });
+            Check(keys.All(k => UnityEditor.SessionState.GetString(k, "") == ""), "Failed import clears pending identity");
+        }
+        finally { UnityEngine.JsonUtility.DeserializeForTests = read; }
+    }
+
+    private static void SaveChecks()
+    {
+        const string path = "record.json";
+        const string before = "{\"label\":\"服\"}";
+        const string after = "{\"label\":\"髪\"}";
+        WorkFolders.SaveJson(path, before, text => text == before);
+        Check(File.ReadAllText(path) == before && !File.Exists(path + ".previous~"), "First JSON save without a backup");
+        var failed = false;
+        try { WorkFolders.SaveJson(path, "{", text => false); }
+        catch (InvalidDataException) { failed = true; }
+        Check(failed && File.ReadAllText(path) == before && Directory.GetFiles(".", path + ".*~").Length == 0,
+            "Rejected data leaves the previous JSON and no temporary file");
+        WorkFolders.SaveJson(path, after, text => text == after);
+        Check(File.ReadAllText(path) == after && File.ReadAllText(path + ".previous~") == before,
+            "Save retains the previous revision");
+        WorkFolders.SaveJson(path, before, text => text == before);
+        Check(File.ReadAllText(path + ".previous~") == after && Directory.GetFiles(".", path + ".*~").Length == 1,
+            "Only the last revision is retained");
+        failed = false;
+        try { WorkFolders.SaveJson(path, after, text => { throw new IOException("simulated failure"); }); }
+        catch (IOException) { failed = true; }
+        Check(failed && File.ReadAllText(path) == before && File.ReadAllText(path + ".previous~") == after,
+            "An exception during validation preserves both revisions");
+    }
+
     public static void Main(string[] args)
     {
         // Unity のディスク探索はモックせず、純粋な照合の間だけ既存キャッシュとして固定する。
@@ -173,6 +238,12 @@ internal static class KonoAssetChecks
         Check(ItemLedger.RecordOf("Assets/Missing.prefab") == null, "unrecorded prefab");
         Check(ItemLedger.PackageOf("Assets/Item.prefab") == "new", "existing package API preserved");
 
+        LedgerChecks();
+        SaveChecks();
+        Set(Link, "_root", args[1]);
+        var nestedPackage = Path.Combine(args[1], "data", "one", "variant", "Item.unitypackage");
+        Check(KonoAssetLink.ArchiveName(monolith, nestedPackage) == "variant/Item.unitypackage",
+            "The ledger records only the product-relative archive name");
         var names = new List<string>();
         var packageFile = Path.Combine(args[0], "nested", "Locked.unitypackage");
         // 読み取りを禁止した実ファイルも、名前だけなら走査できる。
