@@ -371,6 +371,7 @@ namespace Jeni.KaihenNavi
             {
                 foreach (var avatar in root.GetComponentsInChildren<VRCAvatarDescriptor>(true))
                 {
+                    WorkFolders.RememberOwner(avatar.gameObject);
                     var id = AvatarId(avatar);
                     if (id.Contains(UnsavedSceneMarker)) continue;
                     foreach (var snapshot in AllSnapshots())
@@ -681,6 +682,7 @@ namespace Jeni.KaihenNavi
                 if (json != null) snapshot.extras.Add(new BackupSnapshot.ExtraState { key = participant.Key, json = json });
             }
 
+            if (ownedMaterials.Count > 0) ownedMaterials.ExceptWith(MaterialCopier.SharedMaterials(avatar));
             foreach (var live in ownedMaterials)
             {
                 var saved = Object.Instantiate(live);
@@ -823,11 +825,12 @@ namespace Jeni.KaihenNavi
                 }
             }
 
+            var shared = snapshot.materials.Count == 0 ? null : MaterialCopier.SharedMaterials(avatar);
             foreach (var state in snapshot.materials)
             {
                 if (state.live == null || state.saved == null) continue;
                 // 古いバックアップには、ほかのアバターの複製マテリアルが入っていることがある。このアバターの物だけ戻す。
-                if (!WorkFolders.IsOwnedBy(state.live, avatar.gameObject)) continue;
+                if (!WorkFolders.IsOwnedBy(state.live, avatar.gameObject) || shared.Contains(state.live)) continue;
                 Undo.RecordObject(state.live, undoName);
                 var name = state.live.name;
                 EditorUtility.CopySerialized(state.saved, state.live);
@@ -880,16 +883,6 @@ namespace Jeni.KaihenNavi
             try
             {
                 BackupService.DeleteStale(BackupService.SessionStart, path => System.IO.File.GetLastWriteTime(path));
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-            }
-
-            // 消した履歴だけが指していた、色を変えた画像も片付ける（起動直後なので Undo から参照されていない）
-            try
-            {
-                ColorLayers.SweepUnusedBakes(BackupService.SessionStart, path => System.IO.File.GetLastWriteTime(path));
             }
             catch (Exception e)
             {
