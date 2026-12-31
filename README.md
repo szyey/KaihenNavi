@@ -18,7 +18,7 @@ VRChat 初心者向けの Unity エディタ拡張です。Unity の標準機能
 | Unity | 2022.3.22f1（VRChat 推奨環境） |
 | VRChat SDK | Avatars 3.5.0 以降 |
 | lilToon | 任意（あれば色調補正を使って自然に色を変える） |
-| Modular Avatar | 連携は 1.10.0 以降。服の着用やメニュー生成などに必要 |
+| Modular Avatar | 任意・1.12.0 以降（脱ぎ着メニューなどを利用するとき） |
 
 ## 導入（開発中）
 
