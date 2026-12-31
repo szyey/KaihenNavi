@@ -18,11 +18,11 @@ VRChat 初心者向けの Unity エディタ拡張です。Unity の標準機能
 | lilToon | 任意（あれば色調補正を使って自然に色を変える） |
 | Modular Avatar | 任意・1.12.0 以降（脱ぎ着メニューなどを利用するとき） |
 
-Modular Avatar が未導入、または 1.12.0 未満の場合、連携が必要な画面には導入・更新の案内が表示されます。歩き方の変更に使う [Merge Animator の置換モード](https://github.com/bdunderscore/modular-avatar/blob/1.12.0/Runtime/ModularAvatarMergeAnimator.cs) は 1.10.0・1.11.0 では使えません。Modular Avatar 1.12.0 には [Avatars SDK 3.7.4 以降と NDMF 1.7.0 以降の 1.x](https://github.com/bdunderscore/modular-avatar/blob/1.12.0/package.json) が必要です。VCC または ALCOM で依存パッケージも更新してください。
-
 ## 導入（開発中）
 
 `Packages/com.suzuki-y0.jeni.kaihen-navi` フォルダを、VCC で作った Unity プロジェクトの `Packages` フォルダにコピーします。メニューの **Tools > かいへんナビ** から開きます。
+
+Modular Avatar が未導入、または 1.12.0 未満の場合、連携が必要な画面には導入・更新の案内が表示されます。歩き方の変更に使う [Merge Animator の置換モード](https://github.com/bdunderscore/modular-avatar/blob/1.12.0/Runtime/ModularAvatarMergeAnimator.cs) は 1.10.0・1.11.0 では使えません。Modular Avatar 1.12.0 には [Avatars SDK 3.7.4 以降と NDMF 1.7.0 以降の 1.x](https://github.com/bdunderscore/modular-avatar/blob/1.12.0/package.json) が必要です。VCC または ALCOM で依存パッケージも更新してください。
 
 配布時は [jeni-tools-vpm](https://github.com/szyey/jeni-tools-vpm) の VPM リポジトリと unitypackage の 2 形式にする予定です。
 
