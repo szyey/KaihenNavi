@@ -14,27 +14,72 @@ namespace Jeni.KaihenNavi
         [Serializable]
         internal sealed class AssetRef
         {
+            // 新しい記録はアセットの移動に追従する。GUID がない旧版の記録だけは path を使う。
             public string path;
+            public string guid;
             public long localId;
+            public bool unavailable;
+
             public static AssetRef Of(Object value)
             {
-                string guid; long id;
-                id = 0;
-                if (value != null) AssetDatabase.TryGetGUIDAndLocalFileIdentifier(value, out guid, out id);
-                return new AssetRef { path = value == null ? "" : AssetDatabase.GetAssetPath(value), localId = id };
+                if (value == null) return new AssetRef { path = "" };
+                var path = AssetDatabase.GetAssetPath(value);
+                string guid;
+                long id;
+                if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(value, out guid, out id))
+                {
+                    guid = string.IsNullOrEmpty(path) ? null : AssetDatabase.AssetPathToGUID(path);
+                    id = 0;
+                }
+                return new AssetRef { path = path, localId = id, guid = guid, unavailable = string.IsNullOrEmpty(path) };
             }
+
+            public bool Empty
+            {
+                get { return !unavailable && string.IsNullOrEmpty(path) && string.IsNullOrEmpty(guid) && localId == 0; }
+            }
+
             public T Load<T>() where T : Object
             {
-                if (string.IsNullOrEmpty(path)) return null;
-                foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                if (unavailable) return null;
+                var currentPath = path;
+                if (!string.IsNullOrEmpty(guid))
                 {
-                    string guid; long id;
-                    if (asset is T && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out guid, out id) && id == localId)
-                        return (T)asset;
+                    currentPath = AssetDatabase.GUIDToAssetPath(guid);
+                    if (string.IsNullOrEmpty(currentPath) || AssetDatabase.AssetPathToGUID(currentPath) != guid)
+                        return null;
                 }
-                return localId == 0 ? AssetDatabase.LoadAssetAtPath<T>(path) : null;
+                if (string.IsNullOrEmpty(currentPath)) return null;
+                if (localId == 0) return AssetDatabase.LoadAssetAtPath<T>(currentPath);
+                foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(currentPath))
+                {
+                    string actualGuid;
+                    long id;
+                    if (asset is T && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out actualGuid, out id) &&
+                        id == localId && (string.IsNullOrEmpty(guid) || actualGuid == guid)) return (T)asset;
+                }
+                return null;
             }
-            public string Key { get { return AssetDatabase.AssetPathToGUID(path) + ":" + localId; } }
+
+            // 元から空の枠と、以前存在したマテリアルの欠損を区別する。
+            public static Material[] LoadMaterials(AssetRef[] refs)
+            {
+                if (refs == null) return null;
+                var result = new Material[refs.Length];
+                for (var i = 0; i < refs.Length; i++)
+                {
+                    var item = refs[i];
+                    if (item == null) return null;
+                    result[i] = item.Load<Material>();
+                    if (result[i] == null && !item.Empty) return null;
+                }
+                return result;
+            }
+
+            public string Key
+            {
+                get { return (string.IsNullOrEmpty(guid) ? AssetDatabase.AssetPathToGUID(path) : guid) + ":" + localId; }
+            }
         }
 
         [Serializable] internal sealed class FloatValue { public string name; public float value; }
@@ -83,7 +128,10 @@ namespace Jeni.KaihenNavi
                 foreach (var p in textures)
                 {
                     if (!material.HasProperty(p.name)) continue;
-                    material.SetTexture(p.name, p.texture.Load<Texture>());
+                    if (p.texture == null) continue;
+                    var texture = p.texture.Load<Texture>();
+                    if (texture == null && !p.texture.Empty) continue;
+                    material.SetTexture(p.name, texture);
                     material.SetTextureScale(p.name, p.scale);
                     material.SetTextureOffset(p.name, p.offset);
                 }
@@ -99,7 +147,7 @@ namespace Jeni.KaihenNavi
             public string rendererPath;
             public int rendererIndex;
             public int slot = 0;
-            public AssetRef original;
+            public AssetRef original = null; // 旧方式の台帳から読み込む
         }
 
         [Serializable]
@@ -146,6 +194,8 @@ namespace Jeni.KaihenNavi
             if (data == null) data = new Data();
             if (data.entries == null) data.entries = new List<Entry>();
             if (data.meshes == null) data.meshes = new List<MeshEntry>();
+            data.entries.RemoveAll(e => e == null);
+            data.meshes.RemoveAll(e => e == null);
             foreach (var entry in data.entries)
             {
                 if (entry.assignments == null) entry.assignments = new List<Assignment>();
@@ -177,13 +227,24 @@ namespace Jeni.KaihenNavi
             if (state != null) state.Normalize();
             if (state != null || !create) return state;
             WorkFolders.Ensure(WorkFolders.Backups(avatar.gameObject));
+            InnerColorAssets.RequireVacant(path);
             state = CreateInstance<InnerColorState>();
-            AssetDatabase.CreateAsset(state, path);
+            try
+            {
+                AssetDatabase.CreateAsset(state, path);
+                if (AssetDatabase.GetAssetPath(state) != path) throw new System.IO.IOException(L10n.Tr("innerColor.fileConflict", path));
+            }
+            catch
+            {
+                if (!EditorUtility.IsPersistent(state)) DestroyImmediate(state);
+                throw;
+            }
             return state;
         }
 
         internal static Renderer RendererFor(VRCAvatarDescriptor avatar, Assignment assignment)
         {
+            if (avatar == null || assignment == null || assignment.rendererIndex < 0 || assignment.rendererPath == null) return null;
             var transform = HierarchyPath.Find(avatar.transform, assignment.rendererPath);
             if (transform == null) return null;
             return transform.GetComponents<Renderer>().ElementAtOrDefault(assignment.rendererIndex);
@@ -198,35 +259,55 @@ namespace Jeni.KaihenNavi
             var state = InnerColorState.Load(avatar);
             return state == null ? null : JsonUtility.ToJson(state.data);
         }
-        /// <summary>片付け済みの生成物を履歴が指していたら、その髪は元のメッシュと枠に戻す。</summary>
-        internal static void RestoreMissingMeshes(VRCAvatarDescriptor avatar, BackupSnapshot snapshot, string undoName)
+        /// <summary>
+        /// 削除済みの生成物を含む髪は通常の復元から除く。元の割り当てが揃えばそちらを使い、
+        /// 元のアセットも欠けている場合は現在の表示と再試行用の記録を維持する。
+        /// </summary>
+        internal static HashSet<BackupSnapshot.RendererState> RestoreMissingMeshes(
+            VRCAvatarDescriptor avatar, BackupSnapshot snapshot, string undoName)
         {
+            var handled = new HashSet<BackupSnapshot.RendererState>();
             var saved = snapshot.extras.FirstOrDefault(e => e.key == "inner-color");
-            if (saved == null || string.IsNullOrEmpty(saved.json)) return;
+            if (saved == null || string.IsNullOrEmpty(saved.json)) return handled;
             var data = JsonUtility.FromJson<InnerColorState.Data>(saved.json);
-            if (data == null || data.meshes == null) return;
+            if (data == null || data.meshes == null) return handled;
             foreach (var entry in data.meshes)
             {
-                var renderer = InnerColorState.RendererFor(avatar, entry.assignment) as SkinnedMeshRenderer;
-                if (renderer == null) continue;
-                var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(entry.meshPath);
-                var material = AssetDatabase.LoadAssetAtPath<Material>(entry.materialPath);
-                // 同じ名前で作り直した後も、古い GUID の Missing 参照は元の髪へ戻す。
-                if (mesh != null && material != null && renderer.sharedMesh == mesh &&
-                    renderer.sharedMaterials.Contains(material)) continue;
+                if (entry == null || entry.assignment == null) continue;
+                var assignment = entry.assignment;
+                var target = snapshot.renderers.FirstOrDefault(r => r.path == assignment.rendererPath &&
+                    r.rendererIndex == assignment.rendererIndex);
+                if (target == null || !target.hasMesh) continue;
+                if (target.mesh != null && target.materials != null)
+                {
+                    var material = AssetDatabase.LoadAssetAtPath<Material>(entry.materialPath);
+                    if ((material != null && target.materials.Contains(material)) || target.materials.All(m => m != null))
+                        continue;
+                }
+
+                var renderer = InnerColorState.RendererFor(avatar, assignment) as SkinnedMeshRenderer;
+                if (renderer == null || !handled.Add(target)) continue;
+                var mesh = entry.originalMesh?.Load<Mesh>();
+                var materials = InnerColorState.AssetRef.LoadMaterials(entry.originalMaterials);
+                if (mesh == null || materials == null)
+                {
+                    Debug.LogWarning(L10n.Tr("innerColor.missingSource", renderer.name));
+                    continue;
+                }
                 Undo.RecordObject(renderer, undoName);
-                renderer.sharedMesh = entry.originalMesh.Load<Mesh>();
-                renderer.sharedMaterials = entry.originalMaterials.Select(m => m.Load<Material>()).ToArray();
+                renderer.sharedMesh = mesh;
+                renderer.sharedMaterials = materials;
                 PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
                 EditorUtility.SetDirty(renderer);
                 var state = InnerColorState.Load(avatar);
                 if (state == null) continue;
                 Undo.RecordObject(state, undoName);
-                state.data.meshes.RemoveAll(e => e.assignment.rendererPath == entry.assignment.rendererPath &&
-                    e.assignment.rendererIndex == entry.assignment.rendererIndex);
+                state.data.meshes.RemoveAll(e => e.assignment != null &&
+                    e.assignment.rendererPath == assignment.rendererPath && e.assignment.rendererIndex == assignment.rendererIndex);
                 if (state.data.meshes.Count == 0 && state.data.entries.Count == 0) state.data.hasSettings = false;
                 EditorUtility.SetDirty(state);
             }
+            return handled;
         }
 
         public void Restore(VRCAvatarDescriptor avatar, string json, string undoName)

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
@@ -53,7 +52,19 @@ namespace Jeni.KaihenNavi
         private static bool Available(string path, string key)
         {
             var importer = AssetImporter.GetAtPath(path);
-            return importer == null ? !File.Exists(path) : importer.userData == Tag + key;
+            return importer == null ? !Occupied(path) : importer.userData == Tag + key;
+        }
+
+        internal static bool Occupied(string path)
+        {
+            return File.Exists(path) || Directory.Exists(path) || File.Exists(path + ".meta") ||
+                Directory.Exists(path + ".meta") || AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path) != null;
+        }
+
+        /// <summary>型が違うアセットや、未取り込みのファイルがあっても CreateAsset は上書きするので、先に止める。</summary>
+        internal static void RequireVacant(string path)
+        {
+            if (Occupied(path)) throw new IOException(L10n.Tr("innerColor.fileConflict", path));
         }
 
         internal static void Mark(string path, string key)
@@ -64,49 +75,30 @@ namespace Jeni.KaihenNavi
             importer.SaveAndReimport();
         }
 
-        internal static HashSet<string> Candidates(VRCAvatarDescriptor avatar, InnerColorState state)
+        internal static HashSet<string> Candidates(VRCAvatarDescriptor avatar)
         {
             var folder = WorkFolders.ForAvatar(avatar.gameObject);
+            // 古いパスが台帳に残ったり、手動コピーに生成時の印が引き継がれたりすることがある。
+            // 名前・配置・印がそろうものだけを候補にする。印のない旧版の控えは手動整理に任せる。
             var result = new HashSet<string>();
-            if (state != null)
+            foreach (var path in AssetDatabase.FindAssets("", new[] { folder }).Select(AssetDatabase.GUIDToAssetPath))
             {
-                result.Add(AssetDatabase.GetAssetPath(state));
-                foreach (var entry in state.data.meshes)
-                {
-                    result.Add(entry.meshPath);
-                    result.Add(entry.materialPath);
-                }
-                foreach (var entry in state.data.entries)
-                {
-                    if (!string.IsNullOrEmpty(entry.key)) result.Add(entry.materialPath);
-                    if (!string.IsNullOrEmpty(entry.maskPath)) result.Add(entry.maskPath);
-                    if (!string.IsNullOrEmpty(entry.originalPath)) result.Add(entry.originalPath);
-                }
+                if (!WorkFolders.IsToolPath(path) || !File.Exists(path)) continue;
+                var dir = Path.GetDirectoryName(path).Replace('\\', '/');
+                var mesh = dir == folder + "/Meshes" && path.EndsWith("_InnerColor.asset", StringComparison.Ordinal);
+                var material = dir == folder + "/Materials" && path.EndsWith("_InnerColor.mat", StringComparison.Ordinal);
+                if ((mesh || material) && Tagged(path)) result.Add(path);
             }
-            foreach (var guid in AssetDatabase.FindAssets("", new[] { folder }))
-            {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                var importer = AssetImporter.GetAtPath(path);
-                if (importer != null && (importer.userData ?? "").StartsWith(Tag, StringComparison.Ordinal)) result.Add(path);
-                if (path.StartsWith(folder + "/Materials/", StringComparison.Ordinal) &&
-                    Regex.IsMatch(Path.GetFileName(path), @"_BeforeInnerColor(?: \d+)?\.mat$"))
-                {
-                    result.Add(path);
-                }
-                if (path.StartsWith(folder + "/Textures/", StringComparison.Ordinal) &&
-                    Regex.IsMatch(Path.GetFileName(path), @"_InnerMask(?: \d+)?\.png$")) result.Add(path);
-            }
-            result.RemoveWhere(p => !WorkFolders.IsToolPath(p) || !p.StartsWith(folder + "/", StringComparison.Ordinal));
             return result;
         }
 
-        // FindAssets で種類を絞った結果から、参照元にできるパスだけを残す（候補同士の参照は除外）。
+        // 保存先を問わず、生成物を参照できるファイルを調べる。バックアップの .asset と候補同士は除外する。
         internal static string[] ReferenceRoots(IEnumerable<string> paths, HashSet<string> candidates)
         {
-            // バックアップ内のサブマテリアルが検索に含まれても、履歴だけの参照では残さない。
-            return paths.Where(p => !string.IsNullOrEmpty(p) && !candidates.Contains(p) &&
-                (p.EndsWith(".mat", StringComparison.OrdinalIgnoreCase) ||
-                 (WorkFolders.IsToolPath(p) && p.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))))
+            return paths.Where(p => !string.IsNullOrEmpty(p) && p.StartsWith("Assets/", StringComparison.Ordinal) &&
+                !candidates.Contains(p) && (p.EndsWith(".mat", StringComparison.OrdinalIgnoreCase) ||
+                 p.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) ||
+                 p.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".controller", StringComparison.OrdinalIgnoreCase)))
                 .Distinct().OrderBy(p => p, StringComparer.Ordinal).ToArray();
         }
 
@@ -146,11 +138,10 @@ namespace Jeni.KaihenNavi
                             Note(references, owners, candidates, AssetDatabase.GetAssetPath(material.GetTexture(property)), owner);
                     }
                 }
-                // 自分用 Prefab と、手作業で参照を追加されたマテリアルも保護する。
+                // 作業フォルダ外の Prefab や、閉じたシーンなどからの参照も保護する。
                 // 履歴・復元台帳の参照は片付けを妨げない（消えた髪は履歴復元時に元へ戻す）。
                 EditorUtility.DisplayProgressBar(title, message, 0.2f);
-                var roots = ReferenceRoots(AssetDatabase.FindAssets("t:Prefab t:Material", new[] { "Assets" })
-                    .Select(AssetDatabase.GUIDToAssetPath), candidates);
+                var roots = ReferenceRoots(AssetDatabase.GetAllAssetPaths(), candidates);
                 const int batchSize = 32;
                 for (var i = 0; i < roots.Length; i += batchSize)
                 {
@@ -209,10 +200,11 @@ namespace Jeni.KaihenNavi
             var kept = new HashSet<string>();
             foreach (var path in candidates.OrderBy(p => p, StringComparer.Ordinal))
             {
-                if (!WorkFolders.IsToolPath(path) || !File.Exists(path)) continue;
+                if (!WorkFolders.IsToolPath(path) || !File.Exists(path) || !Tagged(path)) continue;
+                var asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path);
+                if (asset == null || EditorUtility.IsDirty(asset)) continue;
                 if (referenced.Contains(path))
                 {
-                    if (!Tagged(path)) continue;
                     // 「元に戻す」の後に .mat が 1 つ残る原因を、1 回の操作で確かめられるようにする
                     string owner;
                     owners.TryGetValue(path, out owner);
@@ -221,7 +213,8 @@ namespace Jeni.KaihenNavi
                     continue;
                 }
                 journal.Track(path);
-                AssetDatabase.DeleteAsset(path);
+                if (AssetDatabase.DeleteAsset(path)) journal.NoteDeleted(path);
+                else Debug.LogWarning(L10n.Tr("innerColor.fileConflict", path));
             }
             return kept;
         }
@@ -236,17 +229,25 @@ namespace Jeni.KaihenNavi
         {
             if (avatar == null || kept == null || kept.Count == 0) return;
             var remaining = new HashSet<string>(kept);
+            Dictionary<string, InnerColorAssetUndo.FileState> expected;
+            try { expected = remaining.ToDictionary(p => p, InnerColorAssetUndo.FileState.Read); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // 片付け直しの準備に失敗しても、完了した編集を取り消さない。
+                Debug.LogWarning(e.Message);
+                return;
+            }
             var undoRedo = _undoRedoCount;
             EditorApplication.delayCall += () =>
             {
-                if (RetryOnce(avatar, remaining, group, undoRedo, undoName)) return;
+                if (RetryOnce(avatar, remaining, expected, group, undoRedo, undoName)) return;
                 var at = EditorApplication.timeSinceStartup + 1.0;
                 EditorApplication.CallbackFunction later = null;
                 later = () =>
                 {
                     if (EditorApplication.timeSinceStartup < at && _undoRedoCount == undoRedo) return;
                     EditorApplication.update -= later;
-                    RetryOnce(avatar, remaining, group, undoRedo, undoName);
+                    RetryOnce(avatar, remaining, expected, group, undoRedo, undoName);
                 };
                 EditorApplication.update += later;
             };
@@ -261,15 +262,18 @@ namespace Jeni.KaihenNavi
         }
 
         /// <summary>1 回だけ片付け直す。もう試さなくてよければ true。</summary>
-        private static bool RetryOnce(VRCAvatarDescriptor avatar, HashSet<string> remaining, int group, int undoRedo, string undoName)
+        private static bool RetryOnce(VRCAvatarDescriptor avatar, HashSet<string> remaining,
+            Dictionary<string, InnerColorAssetUndo.FileState> expected, int group, int undoRedo, string undoName)
         {
             if (avatar == null || EditorApplication.isPlayingOrWillChangePlaymode || Undo.GetCurrentGroup() != group ||
                 _undoRedoCount != undoRedo) return true;
-            remaining.RemoveWhere(p => !File.Exists(p));
+            // 待機中にファイルや .meta が変更されたら、参照が消えても片付けない。
+            remaining.RemoveWhere(p => !expected[p].Exists || !expected[p].MatchesDisk() || !Tagged(p));
             if (remaining.Count == 0) return true;
-            var journal = InnerColorAssetUndo.Begin(avatar);
+            InnerColorAssetUndo journal = null;
             try
             {
+                journal = InnerColorAssetUndo.Begin(avatar);
                 var kept = Cleanup(remaining, journal);
                 // 消した分だけファイルの記録を Undo に載せる（何も消さなければ記録しない）。元の操作と同じまとまりにする。
                 journal.Commit(undoName);

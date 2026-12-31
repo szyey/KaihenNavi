@@ -787,7 +787,8 @@ namespace Jeni.KaihenNavi
                 }
             }
 
-            foreach (var state in snapshot.renderers)
+            var handledHair = InnerColorBackup.RestoreMissingMeshes(avatar, snapshot, undoName);
+            foreach (var state in snapshot.renderers.Where(s => !handledHair.Contains(s)))
             {
                 var t = HierarchyPath.Find(root, state.path);
                 var r = t == null ? null : t.GetComponents<Renderer>().ElementAtOrDefault(state.rendererIndex);
@@ -800,8 +801,6 @@ namespace Jeni.KaihenNavi
                 if (state.hasMesh && skinned != null) skinned.sharedMesh = state.mesh;
                 PrefabUtility.RecordPrefabInstancePropertyModifications(r);
             }
-
-            InnerColorBackup.RestoreMissingMeshes(avatar, snapshot, undoName);
 
             foreach (var state in snapshot.blendShapes)
             {
