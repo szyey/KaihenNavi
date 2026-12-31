@@ -1087,7 +1087,12 @@ namespace Jeni.KaihenNavi
                     L10n.Tr("history.restoreHere"), L10n.Tr("dialog.cancel"))) return;
             CloseHistory();
             if (_selected != null) _selected.OnClosed();
-            _backup.Restore(_avatar, snapshot);
+            if (!_backup.Restore(_avatar, snapshot))
+            {
+                RefreshAfterUndo();
+                EditorUtility.DisplayDialog(L10n.Tr("restore.title"), L10n.Tr("history.restoreFailed"), L10n.Tr("dialog.ok"));
+                return;
+            }
             // 復元は新しい操作で、Prefab への保存も復元の Undo グループの中で済んでいる。
             // Undo/Redo の直後とは違い、この後の自動保存・保存ボタンを止めない。
             if (MyAvatar.KindOf(_avatar) == AvatarKind.Mine) _lastSavedAt = System.DateTime.Now;

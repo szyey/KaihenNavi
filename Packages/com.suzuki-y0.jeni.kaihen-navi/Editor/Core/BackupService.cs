@@ -125,6 +125,7 @@ namespace Jeni.KaihenNavi
             {
                 foreach (var path in snapshot.createdPaths)
                     if (!_current.createdPaths.Contains(path)) _current.createdPaths.Add(path);
+                _current.createdObjects.AddRange(snapshot.createdObjects);
                 if (_current.removedObjects == null) _current.removedObjects = new List<BackupSnapshot.RemovedObject>();
                 _current.removedObjects.AddRange(snapshot.removedObjects);
                 snapshot.removedObjects.Clear();
@@ -196,10 +197,13 @@ namespace Jeni.KaihenNavi
             var snapshot = _pending ?? _current;
             if (snapshot == null || avatar == null || created == null) return;
             var path = HierarchyPath.Get(avatar.transform, created.transform);
-            if (path == null || snapshot.createdPaths.Contains(path)) return;
+            if (string.IsNullOrEmpty(path)) return;
+            var key = Identify(created, path);
+            if (snapshot.createdObjects.Any(o => Matches(o, key))) return;
             // 作った物の記録も Undo で戻す（取り消した作成物を「作った物」として残さない）
             if (snapshot != _pending) Undo.RecordObject(snapshot, Undo.GetCurrentGroupName());
-            snapshot.createdPaths.Add(path);
+            if (!snapshot.createdPaths.Contains(path)) snapshot.createdPaths.Add(path);
+            snapshot.createdObjects.Add(key);
             if (snapshot != _pending) SaveMetadata(snapshot);
         }
 
@@ -239,9 +243,13 @@ namespace Jeni.KaihenNavi
             }
             if (snapshot != _pending) Undo.RecordObject(snapshot, Undo.GetCurrentGroupName());
             if (snapshot.removedObjects == null) snapshot.removedObjects = new List<BackupSnapshot.RemovedObject>();
+            var objectPath = HierarchyPath.Get(avatar.transform, removed.transform);
             snapshot.removedObjects.Add(new BackupSnapshot.RemovedObject
             {
-                objectPath = HierarchyPath.Get(avatar.transform, removed.transform),
+                objectPath = objectPath,
+                source = Identify(removed, objectPath),
+                parent = Identify(parent.gameObject, parentPath),
+                sameNameCount = parent.Cast<Transform>().Count(t => t.name == removed.name),
                 parentPath = parentPath,
                 siblingIndex = removed.transform.GetSiblingIndex(),
                 objectName = removed.name,
@@ -406,7 +414,7 @@ namespace Jeni.KaihenNavi
 
         /// <summary>
         /// 前の起動のうちに保存前のシーンで取ったバックアップ（シーンを保存しなかった・古い版で取った）。
-        /// 名前で照合できるのはこの起動中に取ったものだけなので、もうどのアバターの履歴にも出ず、消してよい。
+        /// 保存前の ID を照合できるのはこの起動中だけなので、もうどのアバターの履歴にも出ず、消してよい。
         /// </summary>
         private static bool FromEarlierUnsavedScene(BackupSnapshot snapshot, DateTime sessionStart)
         {
@@ -434,8 +442,10 @@ namespace Jeni.KaihenNavi
                     if (id.Contains(UnsavedSceneMarker)) continue;
                     foreach (var snapshot in AllSnapshots())
                     {
-                        if (snapshot.avatarId == null || !snapshot.avatarId.Contains(UnsavedSceneMarker) ||
-                            !SameUnsavedScene(snapshot, avatar)) continue;
+                        if (!SameAvatar(snapshot, id, avatar)) continue;
+                        // 新しいオブジェクトも、シーンの初回保存後は永続 ID で照合できる。
+                        bool updated = RefreshKeys(avatar, snapshot);
+                        if (snapshot.avatarId == id && !updated) continue;
                         snapshot.avatarId = id;
                         EditorUtility.SetDirty(snapshot);
                         changed.Add(snapshot);
@@ -462,6 +472,8 @@ namespace Jeni.KaihenNavi
                 Undo.RecordObject(s, undoName);
                 s.avatarId = id;
                 s.avatarName = avatar.name;
+                s.sceneHandle = avatar.gameObject.scene.handle;
+                RefreshKeys(avatar, s);
                 EditorUtility.SetDirty(s);
             }
 
@@ -591,86 +603,142 @@ namespace Jeni.KaihenNavi
         {
             var list = List(avatar);
             if (list.Count == 0) return false;
-            Restore(avatar, list[0]);
-            return true;
+            return Restore(avatar, list[0]);
         }
 
-        /// <summary>
-        /// 指定した操作の直前に戻す。その操作と新しい操作は履歴から隠し、Ctrl+Z で表示も元に戻す。
-        /// Unity の Undo（Ctrl+Z）でも、元に戻す前の状態に戻れる。
-        /// </summary>
-        public void Restore(VRCAvatarDescriptor avatar, BackupSnapshot target)
+        /// <summary>復元できない部分があれば操作を取り消し、履歴を残す。成功した場合だけ Prefab に反映する。</summary>
+        public bool Restore(VRCAvatarDescriptor avatar, BackupSnapshot target)
         {
-            if (avatar == null || target == null) return;
+            if (avatar == null || target == null) return false;
             EndSession();
-
-            // 新しい順に適用すると、間の操作で作られたオブジェクトもすべて消せる
-            var newer = List(avatar).Where(s => s.createdTicks >= target.createdTicks).ToList();
-
+            var history = List(avatar);
+            if (!history.Contains(target) || target.captureIncomplete) return false;
+            var newer = history.Where(s => s.createdTicks >= target.createdTicks).ToList();
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName(L10n.Tr("undo.restore"));
-
-            foreach (var snapshot in newer)
-            {
-                DeleteCreated(avatar, snapshot);
-                RestoreRemoved(avatar, snapshot);
-            }
-            RestoreExtras(avatar, target);
-            Apply(avatar, target);
-
-            foreach (var snapshot in newer)
-            {
-                Undo.RecordObject(snapshot, L10n.Tr("undo.restore"));
-                snapshot.hiddenFromHistory = true;
-                EditorUtility.SetDirty(snapshot);
-            }
-            // 戻した状態を改変アバターの Prefab にも書き込む（FeatureContext.CompleteEdit と同じ形）。
-            // 同じグループに入れるので、Ctrl+Z で Prefab も復元前に戻る。
-            Undo.FlushUndoRecordObjects();
+            var undoName = L10n.Tr("undo.restore");
+            Undo.SetCurrentGroupName(undoName);
             try
             {
+                foreach (var snapshot in newer)
+                {
+                    DeleteCreated(avatar, snapshot);
+                    RestoreRemoved(avatar, snapshot, history);
+                }
+                RestoreExtras(avatar, target);
+                Apply(avatar, target);
+                Undo.FlushUndoRecordObjects();
                 MyAvatar.Save(avatar);
+                foreach (var snapshot in newer)
+                {
+                    Undo.RecordObject(snapshot, undoName);
+                    snapshot.hiddenFromHistory = true;
+                    EditorUtility.SetDirty(snapshot);
+                }
+                Undo.FlushUndoRecordObjects();
+                AssetDatabase.SaveAssets();
+                Undo.SetCurrentGroupName(undoName);
+                Undo.CollapseUndoOperations(group);
+            }
+            catch (Exception e)
+            {
+                Undo.FlushUndoRecordObjects();
+                Undo.RevertAllDownToGroup(group);
+                Debug.LogWarning(L10n.Tr("history.restoreFailed") + "\n" + e);
+                return false;
             }
             finally
             {
-                Undo.SetCurrentGroupName(L10n.Tr("undo.restore"));
-                Undo.CollapseUndoOperations(group);
+                UndoHelper.Separate();
             }
-            UndoHelper.Separate();
-
-            EndSession();
             _restoredTarget = target;
             _restoredStep = Live(avatar, group);
-            AssetDatabase.SaveAssets();
             RaiseChanged();
+            return true;
+        }
+
+        private const string UnsavedSceneMarker = "-00000000000000000000000000000000-";
+        private static string _editorSession;
+
+        // SessionState はドメインリロードを越えて残り、エディタを終了すると消える。
+        private static string EditorId(GameObject obj)
+        {
+            const string key = "Jeni.KaihenNavi.BackupSession";
+            if (string.IsNullOrEmpty(_editorSession))
+            {
+                _editorSession = SessionState.GetString(key, "");
+                if (string.IsNullOrEmpty(_editorSession))
+                {
+                    _editorSession = Guid.NewGuid().ToString("N");
+                    SessionState.SetString(key, _editorSession);
+                }
+            }
+            return _editorSession + ":" + obj.GetInstanceID();
         }
 
         public static string AvatarId(VRCAvatarDescriptor avatar)
         {
-            return GlobalObjectId.GetGlobalObjectIdSlow(avatar.gameObject).ToString();
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(avatar.gameObject).ToString();
+            return id.Contains(UnsavedSceneMarker) ? id + "|" + EditorId(avatar.gameObject) : id;
         }
 
-        private const string UnsavedSceneMarker = "-00000000000000000000000000000000-";
-
-        /// <summary>
-        /// 同じアバターのバックアップか。保存前のシーンでは識別子が保存後に変わってしまうため、
-        /// どちらかが保存前のシーンで取ったものなら名前で照合する。
-        /// 名前だけでは、別のシーンや前回の起動の同名アバターと取り違えるので、この起動中に同じシーンで取ったものに限る。
-        /// </summary>
         private static bool SameAvatar(BackupSnapshot snapshot, string id, VRCAvatarDescriptor avatar)
         {
-            if (snapshot.avatarId == id) return true;
-            var unsaved = (snapshot.avatarId != null && snapshot.avatarId.Contains(UnsavedSceneMarker)) ||
-                          id.Contains(UnsavedSceneMarker);
-            return unsaved && SameUnsavedScene(snapshot, avatar);
+            if (snapshot.avatarId == null) return false;
+            if (!snapshot.avatarId.Contains(UnsavedSceneMarker)) return snapshot.avatarId == id;
+            // 同名・同一の仮 ID でも、シーン、起動、対象のどれかが違えば結びつけない。
+            // 保存で ID が変わった直後のみ、元のエディタ内 ID から付け替えられる。
+            return snapshot.sceneHandle != 0 && snapshot.sceneHandle == avatar.gameObject.scene.handle &&
+                snapshot.createdTicks >= SessionStart.Ticks &&
+                snapshot.avatarId.EndsWith("|" + EditorId(avatar.gameObject), StringComparison.Ordinal) &&
+                (!id.Contains(UnsavedSceneMarker) || snapshot.avatarId == id);
         }
 
-        /// <summary>シーンのハンドルは起動中だけ一意なので、起動後に取ったものかも確かめる（古いバックアップは 0）。</summary>
-        private static bool SameUnsavedScene(BackupSnapshot snapshot, VRCAvatarDescriptor avatar)
+        private static BackupSnapshot.ObjectKey Identify(GameObject obj, string path)
         {
-            return snapshot.avatarName == avatar.name && snapshot.sceneHandle != 0 &&
-                   snapshot.sceneHandle == avatar.gameObject.scene.handle && snapshot.createdTicks >= SessionStart.Ticks;
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(obj);
+            var saved = id.ToString();
+            return new BackupSnapshot.ObjectKey
+            {
+                path = path,
+                editorId = EditorId(obj),
+                globalId = id.targetObjectId == 0 || saved.Contains(UnsavedSceneMarker) ? null : saved,
+            };
+        }
+
+        private static bool Matches(BackupSnapshot.ObjectKey a, BackupSnapshot.ObjectKey b)
+        {
+            return a != null && b != null && (
+                (!string.IsNullOrEmpty(a.editorId) && a.editorId == b.editorId) ||
+                (!string.IsNullOrEmpty(a.globalId) && a.globalId == b.globalId));
+        }
+
+        private static IEnumerable<BackupSnapshot.ObjectKey> Keys(BackupSnapshot snapshot)
+        {
+            if (snapshot.createdObjects != null)
+                foreach (var key in snapshot.createdObjects) if (key != null) yield return key;
+            if (snapshot.removedObjects == null) yield break;
+            foreach (var r in snapshot.removedObjects)
+            {
+                if (r == null) continue;
+                if (r.source != null) yield return r.source;
+                if (r.parent != null) yield return r.parent;
+            }
+        }
+
+        private static bool RefreshKeys(VRCAvatarDescriptor avatar, BackupSnapshot snapshot)
+        {
+            var changed = false;
+            foreach (var key in Keys(snapshot))
+            {
+                var t = HierarchyPath.Find(avatar.transform, key.path);
+                if (t == null || key.editorId != EditorId(t.gameObject)) continue;
+                var id = Identify(t.gameObject, key.path).globalId;
+                if (string.IsNullOrEmpty(id) || id == key.globalId) continue;
+                key.globalId = id;
+                changed = true;
+            }
+            return changed;
         }
 
         // ---------------------------------------------------------------- 保存
@@ -738,6 +806,7 @@ namespace Jeni.KaihenNavi
                 }
                 catch (Exception e)
                 {
+                    snapshot.captureIncomplete = true;
                     Debug.LogException(e);
                 }
 
@@ -807,26 +876,49 @@ namespace Jeni.KaihenNavi
                 .Select(r => r.prefabPath).Distinct();
         }
 
-        private static void RestoreRemoved(VRCAvatarDescriptor avatar, BackupSnapshot snapshot)
+        // 削除した物を新しいインスタンスとして復元したら、以前の作成記録の照合先も同じ Undo で更新する。
+        // 作成と削除を別々に戻しても、一度に戻しても、同じインスタンスが対象になる。
+        private static void Rebind(List<BackupSnapshot> history, BackupSnapshot.ObjectKey before, GameObject instance)
+        {
+            if (before == null) return;
+            var current = Identify(instance, before.path);
+            // before 自身が書き換えられるので、照合を先に終える。
+            var matches = history.SelectMany(s => Keys(s).Where(k => Matches(k, before))
+                .Select(k => new { snapshot = s, key = k })).ToList();
+            foreach (var group in matches.GroupBy(m => m.snapshot))
+            {
+                Undo.RecordObject(group.Key, L10n.Tr("undo.restore"));
+                foreach (var match in group)
+                {
+                    match.key.globalId = current.globalId;
+                    match.key.editorId = current.editorId;
+                }
+                EditorUtility.SetDirty(group.Key);
+            }
+        }
+
+        private static void RestoreRemoved(VRCAvatarDescriptor avatar, BackupSnapshot snapshot, List<BackupSnapshot> history)
         {
             if (snapshot.removedObjects == null) return;
             var undoName = L10n.Tr("undo.restore");
             // 同じ親から続けて外した物は、外した順の逆に挿し戻す。
             foreach (var record in snapshot.removedObjects.AsEnumerable().Reverse())
             {
-                if (record == null) continue;
-                if (record.objectPath != null && snapshot.createdPaths.Any(p => record.objectPath == p ||
+                if (record == null) throw new InvalidOperationException("Missing removal record");
+                if (snapshot.createdObjects != null && snapshot.createdObjects.Any(k => Matches(k, record.source))) continue;
+                if (record.objectPath != null && snapshot.createdPaths.Any(p =>
                     record.objectPath.StartsWith(p + "/", StringComparison.Ordinal))) continue;
                 var parent = HierarchyPath.Find(avatar.transform, record.parentPath);
-                if (parent == null) continue;
-                var exists = false;
-                foreach (Transform child in parent)
-                    if (child.name == record.objectName) { exists = true; break; }
-                if (exists) continue;
+                if (parent == null || (record.sameNameCount > 0 && !Matches(record.parent, Identify(parent.gameObject, record.parentPath))))
+                    throw new InvalidOperationException("Missing or replaced parent: " + record.parentPath);
+                var siblings = parent.Cast<Transform>().Where(t => t.name == record.objectName).ToList();
+                if (siblings.Any(t => Matches(record.source, Identify(t.gameObject, record.objectPath)))) continue;
+                if (siblings.Count != Math.Max(0, record.sameNameCount - 1))
+                    throw new InvalidOperationException("Sibling count changed: " + record.objectPath);
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(record.prefabPath);
-                if (prefab == null) continue;
+                if (prefab == null) throw new InvalidOperationException("Missing prefab: " + record.prefabPath);
                 var instance = PrefabUtility.InstantiatePrefab(prefab) as GameObject;
-                if (instance == null) continue;
+                if (instance == null) throw new InvalidOperationException("Cannot restore: " + record.prefabPath);
                 Undo.RegisterCreatedObjectUndo(instance, undoName);
                 Undo.SetTransformParent(instance.transform, parent, undoName);
                 Undo.RecordObject(instance, undoName);
@@ -834,18 +926,27 @@ namespace Jeni.KaihenNavi
                 instance.name = record.objectName;
                 instance.transform.SetSiblingIndex(record.siblingIndex);
                 PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction);
+                Rebind(history, record.source, instance);
             }
         }
 
         private static void DeleteCreated(VRCAvatarDescriptor avatar, BackupSnapshot snapshot)
         {
-            // 深い階層から消す（親を先に消すと子のパスが引けなくなるため）
-            var paths = snapshot.createdPaths.OrderByDescending(p => p.Split('/').Length).ToList();
-            foreach (var path in paths)
+            // 先に全件を照合する。Shoe#0 を消すと Shoe#1 は Shoe#0 に繰り上がるため、削除中はパスを引き直さない。
+            var targets = new List<Transform>();
+            foreach (var path in snapshot.createdPaths.OrderByDescending(p => p.Split('/').Length))
             {
                 var t = HierarchyPath.Find(avatar.transform, path);
-                if (t != null && t != avatar.transform) Undo.DestroyObjectImmediate(t.gameObject);
+                var keys = (snapshot.createdObjects ?? new List<BackupSnapshot.ObjectKey>()).Where(k =>
+                    k != null && k.path == path && (snapshot.removedObjects == null ||
+                    !snapshot.removedObjects.Any(r => r != null && Matches(r.source, k)))).ToList();
+                if (t == null && keys.Count == 0) continue;
+                // パスだけが残る旧履歴からは現在のオブジェクトを削除しない。
+                if (t == null || t == avatar.transform || keys.Count != 1 || !Matches(keys[0], Identify(t.gameObject, path)))
+                    throw new InvalidOperationException("Cannot verify created object: " + path);
+                targets.Add(t);
             }
+            foreach (var t in targets) Undo.DestroyObjectImmediate(t.gameObject);
         }
 
         private static void RestoreExtras(VRCAvatarDescriptor avatar, BackupSnapshot snapshot)
@@ -854,14 +955,7 @@ namespace Jeni.KaihenNavi
             foreach (var participant in Participants)
             {
                 var state = snapshot.extras.FirstOrDefault(e => e.key == participant.Key);
-                try
-                {
-                    participant.Restore(avatar, state == null ? null : state.json, undoName);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogException(e);
-                }
+                participant.Restore(avatar, state == null ? null : state.json, undoName);
             }
         }
 
@@ -873,7 +967,7 @@ namespace Jeni.KaihenNavi
             foreach (var state in snapshot.transforms)
             {
                 var t = HierarchyPath.Find(root, state.path);
-                if (t == null) continue;
+                if (t == null) throw new InvalidOperationException("Missing transform: " + state.path);
                 if (t.localPosition != state.localPosition || t.localRotation != state.localRotation ||
                     t.localScale != state.localScale)
                 {
@@ -894,8 +988,9 @@ namespace Jeni.KaihenNavi
             {
                 var t = HierarchyPath.Find(root, state.path);
                 var r = t == null ? null : t.GetComponents<Renderer>().ElementAtOrDefault(state.rendererIndex);
-                if (r == null || state.materials == null) continue;
                 var skinned = r as SkinnedMeshRenderer;
+                if (r == null || state.materials == null || (state.hasMesh && skinned == null))
+                    throw new InvalidOperationException("Missing renderer: " + state.path);
                 var meshChanged = state.hasMesh && skinned != null && skinned.sharedMesh != state.mesh;
                 if (!meshChanged && r.sharedMaterials.SequenceEqual(state.materials)) continue;
                 Undo.RecordObject(r, undoName);
@@ -910,8 +1005,9 @@ namespace Jeni.KaihenNavi
             {
                 var t = HierarchyPath.Find(root, state.path);
                 var smr = t == null ? null : t.GetComponent<SkinnedMeshRenderer>();
-                if (smr == null || smr.sharedMesh == null || state.weights == null) continue;
-                var count = Mathf.Min(smr.sharedMesh.blendShapeCount, state.weights.Length);
+                if (smr == null || smr.sharedMesh == null || state.weights == null || smr.sharedMesh.blendShapeCount < state.weights.Length)
+                    throw new InvalidOperationException("Missing blend shapes: " + state.path);
+                var count = state.weights.Length;
                 var recorded = false;
                 for (var i = 0; i < count; i++)
                 {
@@ -928,7 +1024,7 @@ namespace Jeni.KaihenNavi
 
             foreach (var state in snapshot.materials)
             {
-                if (state.live == null || state.saved == null) continue;
+                if (state.live == null || state.saved == null) throw new InvalidOperationException("Missing material backup");
                 // 古いバックアップには、ほかのアバターの複製マテリアルが入っていることがある。このアバターの物だけ戻す。
                 if (!WorkFolders.IsOwnedBy(state.live, avatar.gameObject)) continue;
                 Undo.RecordObject(state.live, undoName);

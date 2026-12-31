@@ -26,7 +26,9 @@ namespace UnityEngine
     {
         public string name;
         public HideFlags hideFlags;
-        public int GetInstanceID() { return 0; }
+        private static int _nextId;
+        private readonly int _instanceId = ++_nextId;
+        public int GetInstanceID() { return _instanceId; }
         public static Func<Object, Object> InstantiateForTests;
         public static T Instantiate<T>(T original) where T : Object
         { return InstantiateForTests == null ? original : (T)InstantiateForTests(original); }
@@ -495,7 +497,8 @@ namespace UnityEngine.SceneManagement
         public int handle;
         public string path;
         public bool IsValid() { return validForTests; }
-        public UnityEngine.GameObject[] GetRootGameObjects() { return null; }
+        public UnityEngine.GameObject[] rootsForTests;
+        public UnityEngine.GameObject[] GetRootGameObjects() { return rootsForTests; }
     }
 
     public static class SceneManager
@@ -1117,6 +1120,7 @@ namespace UnityEditor
     {
         public static Func<Object, string> IdForTests;
         private string _id;
+        public ulong targetObjectId { get { return _id == null ? 0UL : 1UL; } }
         public static GlobalObjectId GetGlobalObjectIdSlow(Object o)
         { return new GlobalObjectId { _id = IdForTests == null ? null : IdForTests(o) }; }
         public override string ToString() { return _id ?? "UnityEditor.GlobalObjectId"; }

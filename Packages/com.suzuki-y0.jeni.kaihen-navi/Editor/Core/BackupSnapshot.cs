@@ -54,6 +54,15 @@ namespace Jeni.KaihenNavi
             public string json;
         }
 
+        /// <summary>同名の別物を消さないための照合情報。未保存のシーンでは今回の起動中だけ照合できる。</summary>
+        [Serializable]
+        public sealed class ObjectKey
+        {
+            public string path;
+            public string globalId;
+            public string editorId;
+        }
+
         [Serializable]
         public sealed class RemovedObject
         {
@@ -62,12 +71,15 @@ namespace Jeni.KaihenNavi
             public int siblingIndex;
             public string objectName;
             public string prefabPath;
+            public ObjectKey source;
+            public ObjectKey parent;
+            public int sameNameCount;
         }
 
         /// <summary>アバターの識別子（GlobalObjectId）。同名アバターの取り違えを防ぐ。</summary>
         public string avatarId;
         public string avatarName;
-        /// <summary>取ったときのシーンのハンドル（保存前のシーンで名前照合するとき、別のシーンと取り違えないため）。旧バックアップでは 0。</summary>
+        /// <summary>取ったときのシーンのハンドル（未保存シーンの区別用）。旧バックアップでは 0。</summary>
         public int sceneHandle;
         /// <summary>作成日時（DateTime.Ticks）。並べ替えに使う。</summary>
         public long createdTicks;
@@ -80,6 +92,8 @@ namespace Jeni.KaihenNavi
         public string operationKey;
         /// <summary>Undo・Redo と同じグループで更新する履歴の表示状態。復元後もファイルは消さない。</summary>
         public bool hiddenFromHistory;
+        /// <summary>一部の機能の記録に失敗した場合、空の状態と区別して復元を止める。</summary>
+        public bool captureIncomplete;
 
         public long SessionTicks { get { return sessionTicks == 0 ? createdTicks : sessionTicks; } }
 
@@ -92,6 +106,7 @@ namespace Jeni.KaihenNavi
 
         /// <summary>このバックアップの後にツールが作ったオブジェクト。元に戻すときに削除する。</summary>
         public List<string> createdPaths = new List<string>();
+        public List<ObjectKey> createdObjects = new List<ObjectKey>();
         public List<RemovedObject> removedObjects = new List<RemovedObject>();
 
         public DateTime CreatedAt

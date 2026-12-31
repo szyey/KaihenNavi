@@ -561,6 +561,7 @@
   "history.operation": "Changes to {0}",
   "history.confirm": "Return to just before “{1}” at {0}?\nLater changes will also be reverted. Press Ctrl+Z to undo this restoration.",
   "history.unknownFeature": "Avatar changes",
+  "history.restoreFailed": "Restore stopped because a record or target could not be verified. The history is still available. Check the hierarchy and the backup.",
   "history.record": "Record edit history",
   "library.tryEnglish": "If nothing is found with kana, try the English name too (e.g. \"sweet\").",
   "outfit.remove": "Remove",

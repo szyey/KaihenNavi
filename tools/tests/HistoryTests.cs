@@ -370,13 +370,13 @@ internal static class HistoryTests
             Undo.DestroyObjectImmediate(restored);
             parent.transform.SetParent(null, false);
             snapshot.hiddenFromHistory = false;
-            new BackupService().Restore(avatar, snapshot);
-            Check(undoCreated.Count == 1, "A missing parent skips the removed object");
+            Check(!new BackupService().Restore(avatar, snapshot) && !snapshot.hiddenFromHistory &&
+                undoCreated.Count == 1, "A missing parent preserves the history for retry");
             parent.transform.SetParent(go.transform, false);
             assets.Remove(record.prefabPath);
             snapshot.hiddenFromHistory = false;
-            new BackupService().Restore(avatar, snapshot);
-            Check(parent.transform.childCount == 2 && undoCreated.Count == 1, "A missing saved prefab is skipped");
+            Check(!new BackupService().Restore(avatar, snapshot) && !snapshot.hiddenFromHistory &&
+                parent.transform.childCount == 2 && undoCreated.Count == 1, "A missing prefab preserves the history for retry");
             assets[record.prefabPath] = new GameObject("Saved outfit");
             snapshot.hiddenFromHistory = true;
             deleted.Clear();
@@ -460,9 +460,35 @@ internal static class HistoryTests
             layered.NoteRemoved(avatar, later);
             Undo.DestroyObjectImmediate(later);
             Finish(layered, "Remove later outfit");
-            new BackupService().Restore(avatar, beforeCreation);
-            Check(go.transform.Find("LaterOutfit") == null,
+            Check(new BackupService().Restore(avatar, beforeCreation) && go.transform.Find("LaterOutfit") == null,
                 "Restoring across creation and later deletion reverses each snapshot in order");
+
+            layered.EndSession();
+            layered.BeginEdit(avatar, "outfit");
+            var shoes = Child(go, "Shoes");
+            layered.NoteCreated(avatar, shoes);
+            Finish(layered, "Add shoes");
+            layered.EndSession();
+            layered.BeginEdit(avatar, "outfit");
+            layered.NoteRemoved(avatar, shoes);
+            Undo.DestroyObjectImmediate(shoes);
+            Finish(layered, "Remove shoes");
+            Check(new BackupService().RestoreLatest(avatar) && go.transform.Find("Shoes") != null,
+                "Separate restoration recreates the removed object");
+            Check(new BackupService().RestoreLatest(avatar) && go.transform.Find("Shoes") == null,
+                "An earlier creation record tracks the new instance");
+
+            var left = Child(go, "Shoe");
+            var right = Child(go, "Shoe");
+            layered.EndSession();
+            layered.BeginEdit(avatar, "outfit");
+            layered.NoteRemoved(avatar, left);
+            Undo.DestroyObjectImmediate(left);
+            Finish(layered, "Remove one shoe");
+            Check(new BackupService().RestoreLatest(avatar) &&
+                go.transform.Cast<Transform>().Count(t => t.name == "Shoe") == 2 &&
+                go.transform.GetChild(go.transform.childCount - 1).gameObject == right,
+                "An existing same-name sibling does not suppress recreation of its twin");
         }
         finally
         {
@@ -481,6 +507,111 @@ internal static class HistoryTests
         }
     }
 
+    private sealed class FailingParticipant : IBackupParticipant
+    {
+        public string Key { get { return "test-participant"; } }
+        public bool failCapture;
+        public string Capture(VRCAvatarDescriptor avatar)
+        {
+            if (failCapture) throw new InvalidOperationException("capture failed");
+            return "{}";
+        }
+        public void Restore(VRCAvatarDescriptor avatar, string json, string undoName)
+        {
+            throw new InvalidOperationException("restore failed");
+        }
+    }
+
+    private static void IdentityChecks()
+    {
+        var root = new GameObject("Identity");
+        var avatar = root.AddComponent<VRCAvatarDescriptor>();
+        var service = new BackupService();
+        service.BeginEdit(avatar, "outfit");
+        var left = Child(root, "Shoe");
+        var right = Child(root, "Shoe");
+        service.NoteCreated(avatar, left);
+        service.NoteCreated(avatar, right);
+        Finish(service, "Both shoes");
+        Check(new BackupService().RestoreLatest(avatar) && root.transform.childCount == 0,
+            "All same-name siblings are resolved before deleting either one");
+
+        service.EndSession();
+        service.BeginEdit(avatar, "outfit");
+        var hat = Child(root, "Hat");
+        var coat = Child(root, "Coat");
+        service.NoteCreated(avatar, hat);
+        service.NoteCreated(avatar, coat);
+        Finish(service, "Hat and coat");
+        var step = service.List(avatar).First();
+        Undo.DestroyObjectImmediate(coat);
+        var replacement = Child(root, "Coat");
+        Check(!new BackupService().RestoreLatest(avatar) && !step.hiddenFromHistory &&
+            hat.transform.parent == root.transform && replacement.transform.parent == root.transform,
+            "One same-name replacement prevents all deletions and keeps the history");
+        step.createdObjects = null;
+        Check(!service.Restore(avatar, step) && replacement.transform.parent == root.transform,
+            "Path-only legacy history cannot delete a replacement");
+        Check(!service.Restore(MakeAvatar("Identity"), step) && !step.hiddenFromHistory,
+            "A history entry cannot be applied to a different avatar");
+
+        var participants = (IList)typeof(BackupService).GetField("Participants", Static).GetValue(null);
+        var participant = new FailingParticipant { failCapture = true };
+        participants.Add(participant);
+        try
+        {
+            service.EndSession();
+            service.BeginEdit(avatar, "body");
+            Finish(service, "Incomplete capture");
+            var incomplete = service.List(avatar).First();
+            Check(incomplete.captureIncomplete && !service.RestoreLatest(avatar) && !incomplete.hiddenFromHistory,
+                "A recording failure is not interpreted as an empty configuration");
+            participant.failCapture = false;
+            service.BeginEdit(avatar, "body");
+            Finish(service, "Participant error");
+            var failed = service.List(avatar).First();
+            Check(!service.RestoreLatest(avatar) && !failed.hiddenFromHistory,
+                "A participant exception stops restoration without hiding history");
+        }
+        finally { participants.Remove(participant); }
+
+        service.EndSession();
+        service.BeginEdit(avatar, "body");
+        Finish(service, "Body edit");
+        Undo.DestroyObjectImmediate(hat);
+        Check(!service.RestoreLatest(avatar) && service.List(avatar).First().operationName == "Body edit",
+            "A missing saved transform leaves its history visible");
+
+        var original = GlobalObjectId.IdForTests;
+        var first = new GameObject("Twin").AddComponent<VRCAvatarDescriptor>();
+        var second = new GameObject("Twin").AddComponent<VRCAvatarDescriptor>();
+        var scene = new UnityEngine.SceneManagement.Scene
+        {
+            handle = 11, validForTests = true, rootsForTests = new[] { second.gameObject, first.gameObject }
+        };
+        first.gameObject.scene = second.gameObject.scene = scene;
+        try
+        {
+            GlobalObjectId.IdForTests = o => "GlobalObjectId_V1-2-00000000000000000000000000000000-0-0";
+            service.EndSession();
+            service.BeginEdit(first, "outfit");
+            var cap = Child(first.gameObject, "Cap");
+            service.NoteCreated(first, cap);
+            Finish(service, "Add cap before saving");
+            var pending = service.List(first).Single();
+            Check(service.List(second).Count == 0 && pending.createdObjects.Single().globalId == null,
+                "An identical temporary ID does not leak history to the other twin");
+            GlobalObjectId.IdForTests = original;
+            BackupService.OnSceneSaved(scene);
+            Check(pending.avatarId == BackupService.AvatarId(first) && service.List(second).Count == 0 &&
+                pending.createdObjects.Single().globalId != null, "First save rekeys the right twin and child");
+            pending.createdObjects.Single().editorId = "previous-session";
+            Check(new BackupService().RestoreLatest(first) && first.transform.childCount == 0,
+                "Saved global ID identifies a creation after an editor restart");
+        }
+        finally { GlobalObjectId.IdForTests = original; }
+    }
+
     public static void Main()
     {
         VisualElement.StyleForTests = () => new Style();
@@ -496,7 +627,7 @@ internal static class HistoryTests
         AssetDatabase.DeleteForTests = path => deletions++;
         Undo.RecordForTests = target => Recorded.Add(target);
         EditorApplication.timeSinceStartup = 3600;
-        GlobalObjectId.IdForTests = o => "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-" + o.name + "-0";
+        GlobalObjectId.IdForTests = o => "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-" + o.GetInstanceID() + "-0";
         var participants = (IList)typeof(BackupService).GetField("Participants", Static).GetValue(null);
         Check(participants.Cast<IBackupParticipant>().Any(p => p is SkinShapeBackup) &&
             participants.Cast<IBackupParticipant>().Any(p => p is WalkAnimatorBackup), "Skin and walk participants are registered");
@@ -710,13 +841,21 @@ internal static class HistoryTests
         BackupService.InvalidateCache();
         SweepBakesChecks();
 
-        // 保存前のシーンでは、この起動中に同じシーンで取った同名のバックアップだけを同じアバターとみなす。
+        // 仮の ID や名前だけで照合せず、同一エディタ内の実体を要求する。
         var sameAvatar = typeof(BackupService).GetMethod("SameAvatar", Static);
         var unsavedId = "GlobalObjectId_V1-2-00000000000000000000000000000000-1234-0";
         avatar.gameObject.scene = new UnityEngine.SceneManagement.Scene { handle = 7 };
         var unsavedStep = new BackupSnapshot { avatarId = unsavedId, avatarName = avatar.name, sceneHandle = 7, createdTicks = DateTime.Now.Ticks };
         Func<BackupSnapshot, bool> matches = snap => (bool)sameAvatar.Invoke(null, new object[] { snap, BackupService.AvatarId(avatar), avatar });
-        Check(matches(unsavedStep), "An unsaved-scene backup from this session and scene matches by name");
+        Check(!matches(unsavedStep), "A legacy unsaved-scene backup cannot be matched by name");
+        var savedId = GlobalObjectId.IdForTests;
+        GlobalObjectId.IdForTests = o => unsavedId;
+        unsavedStep.avatarId = BackupService.AvatarId(avatar);
+        Check(matches(unsavedStep), "The same unsaved avatar matches by editor identity");
+        var twin = MakeAvatar(avatar.name);
+        twin.gameObject.scene = avatar.gameObject.scene;
+        Check(!(bool)sameAvatar.Invoke(null, new object[] { unsavedStep, BackupService.AvatarId(twin), twin }),
+            "The same name and temporary ID do not identify a different avatar in one scene");
         unsavedStep.sceneHandle = 8;
         Check(!matches(unsavedStep), "Another scene's avatar with the same name does not match");
         unsavedStep.sceneHandle = 7;
@@ -724,6 +863,7 @@ internal static class HistoryTests
         Check(!matches(unsavedStep), "A backup from an earlier editor session does not match by name");
         Check(!matches(new BackupSnapshot { avatarId = unsavedId, avatarName = avatar.name, createdTicks = DateTime.Now.Ticks }),
             "Old backups without a scene handle do not match by name alone");
+        GlobalObjectId.IdForTests = savedId;
         Check(matches(legacy), "Backups with the same identifier still match");
         avatar.gameObject.scene = new UnityEngine.SceneManagement.Scene();
         Check(((string)Call(window, "OperationTitle", new BackupSnapshot { featureId = "body", operationName = "Add Component" })) ==
@@ -777,6 +917,7 @@ internal static class HistoryTests
             "Selecting a silhouette point repaints locally without editing or rebuilding");
         ParticipantRestoreChecks();
         RemovedObjectChecks();
+        IdentityChecks();
         Console.WriteLine("History and body checks passed (" + _checks + "). Native Undo, Prefab saving and rendering require Unity.");
     }
 }
