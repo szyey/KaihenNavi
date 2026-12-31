@@ -32,6 +32,14 @@ build NoMA
 build WithMA -define:KAIHENNAVI_MA
 build Full -define:KAIHENNAVI_MA -define:KAIHENNAVI_FULL
 
+# 脱ぎ着メニューの同名衝突、追加の部品、パラメーター、履歴からの復元を確認する。
+echo "== ToggleMenu"
+mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 -define:KAIHENNAVI_MA \
+    -r:System.Core.dll -out:"$out/ToggleMenuTests.exe" \
+    "$here/stubs/UnityStubs.cs" "$here/stubs/VrcAndMaStubs.cs" "${files[@]}" \
+    "$here/tests/ToggleMenuTests.cs"
+mono "$out/ToggleMenuTests.exe"
+
 # インナーカラーの面の分類・メッシュとマテリアルの複製ファイルの Undo を数値と一時フォルダで確認する。
 echo "== InnerColor"
 mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 -define:INNER_COLOR_ASSET_TESTS \

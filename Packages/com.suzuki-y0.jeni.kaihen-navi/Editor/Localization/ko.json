@@ -78,6 +78,7 @@
   "toggle.rebuild": "옷 입고 벗기 다시 만들기",
   "toggle.remove": "옷 입고 벗기 삭제 (되돌리기)",
   "toggle.removeConfirm": "카이헨 내비에서 만든 옷 입고 벗기를 삭제하고, 옷과 액세서리의 표시를 처음 만들기 전 상태로 되돌릴까요?",
+  "toggle.conflict": "KaihenNavi_Menu가 여러 개이거나 생성 당시의 구조를 확인할 수 없습니다. 다시 만들거나 삭제하기 전에 같은 이름의 오브젝트, 추가한 자식이나 컴포넌트, 전환 대상을 확인하세요.",
   "toggle.nothingPicked": "메뉴에 넣을 것에 체크해 주세요.",
   "toggle.done": "입고 벗기 항목을 {0}개 만들었습니다. 업로드하면 VRChat 익스프레션 메뉴의 \"입고 벗기\"에서 사용할 수 있습니다.",
   "toggle.menuName": "입고 벗기",
