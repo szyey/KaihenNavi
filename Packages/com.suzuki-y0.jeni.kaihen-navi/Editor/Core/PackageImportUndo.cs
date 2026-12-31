@@ -170,33 +170,90 @@ namespace Jeni.KaihenNavi
             }
         }
 
-        internal static void Apply(Snapshot snapshot, string folder, bool after)
+        // null は「その時点では存在しなかった」。作業フォルダに控えがない場合とは区別する。
+        private sealed class Change
         {
-            if (after)
-                foreach (var directory in snapshot.directories)
-                {
-                    ValidatePath(directory);
-                    Directory.CreateDirectory(directory);
-                }
+            public string path;
+            public string expected;
+            public string target;
+        }
+
+        private static bool SameContents(string left, string right)
+        {
+            using (var a = File.OpenRead(left))
+            using (var b = File.OpenRead(right))
+                return a.Length == b.Length && Hash(a) == Hash(b);
+        }
+
+        private static void CheckCurrent(Change change)
+        {
+            var exists = File.Exists(change.path);
+            if (Directory.Exists(change.path) || exists != (change.expected != null) ||
+                (exists && !SameContents(change.path, change.expected)))
+                throw new IOException(L10n.Tr("library.importConflict", change.path));
+        }
+
+        private static List<Change> Plan(Snapshot snapshot, string folder, bool after)
+        {
+            var changes = new List<Change>();
             for (var i = 0; i < snapshot.files.Count; i++)
             {
                 var file = snapshot.files[i];
+                // 元からあった配布物と、選択されなかったファイルには触れない。
+                if ((file.before && !IsManaged(file.path)) || (!file.before && !file.after)) continue;
                 ValidatePath(file.path);
-                // 取り込み前からあった配布ファイルには、Undo / Redo 時にも書き込まない。
-                if (file.before && !IsManaged(file.path)) continue;
-                if (after ? file.after : file.before)
+                var oldCopy = file.before ? Path.Combine(folder, i + ".before") : null;
+                var newCopy = file.after ? Path.Combine(folder, i + ".after") : null;
+                if (oldCopy != null && !File.Exists(oldCopy)) throw new FileNotFoundException(oldCopy);
+                if (newCopy != null && !File.Exists(newCopy)) throw new FileNotFoundException(newCopy);
+                if (oldCopy != null && newCopy != null && SameContents(oldCopy, newCopy)) continue;
+
+                var change = new Change { path = file.path, expected = after ? oldCopy : newCopy, target = after ? newCopy : oldCopy };
+                CheckCurrent(change);
+                changes.Add(change);
+            }
+
+            // 新しい手作業のファイルがあるフォルダの .meta だけを消すと GUID が変わる。
+            var removing = new HashSet<string>(changes.Where(c => c.target == null).Select(c => c.path));
+            var folders = new HashSet<string>(snapshot.directories);
+            foreach (var directory in folders)
+            {
+                ValidatePath(directory);
+                if (File.Exists(directory) || (after && Directory.Exists(directory) &&
+                    changes.Any(c => c.path == directory + ".meta" && c.expected == null)))
+                    throw new IOException(L10n.Tr("library.importConflict", directory));
+                if (!removing.Contains(directory + ".meta") || !Directory.Exists(directory)) continue;
+                foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(file.path));
-                    File.Copy(Path.Combine(folder, i + (after ? ".after" : ".before")), file.path, true);
+                    var path = entry.Replace('\\', '/');
+                    if (!removing.Contains(path) && !folders.Contains(path))
+                        throw new IOException(L10n.Tr("library.importConflict", path));
                 }
-                else if (File.Exists(file.path)) File.Delete(file.path);
+            }
+            return changes;
+        }
+
+        internal static void Apply(Snapshot snapshot, string folder, bool after)
+        {
+            // 後半の台帳や .meta に競合があっても、先頭のファイルを消す前に止める。
+            var changes = Plan(snapshot, folder, after);
+            var folders = snapshot.directories.Where(d => changes.Any(c => c.path == d + ".meta" ||
+                c.path.StartsWith(d + "/", StringComparison.Ordinal))).ToList();
+            if (after)
+                foreach (var directory in folders)
+                    Directory.CreateDirectory(directory);
+            foreach (var change in changes)
+            {
+                if (change.target == null) File.Delete(change.path);
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(change.path));
+                    File.Copy(change.target, change.path, change.expected != null);
+                }
             }
             if (!after)
-                foreach (var directory in snapshot.directories.OrderByDescending(p => p.Length))
-                {
-                    ValidatePath(directory);
+                foreach (var directory in folders.OrderByDescending(p => p.Length))
                     if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
-                }
         }
 
         private static bool IsManaged(string path)

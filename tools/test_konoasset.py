@@ -234,9 +234,44 @@ internal static class KonoAssetChecks
                 new PackageImportUndo.FileState { path = "Assets/Added/Item.prefab.meta", after = true },
                 new PackageImportUndo.FileState { path = "Assets/Original.prefab", before = true, after = true },
                 new PackageImportUndo.FileState { path = ItemLedger.LedgerFile, before = true, after = true } } };
+        Func<bool, bool> blocked = after => {
+            try { PackageImportUndo.Apply(snapshot, store, after); }
+            catch (IOException) { return true; }
+            return false;
+        };
+        var itemPath = snapshot.files[0].path;
+        File.WriteAllText(itemPath, "later edit");
+        Check(blocked(false) && File.ReadAllText(itemPath) == "later edit", "Undo preserves an edited imported file");
+        File.WriteAllText(itemPath, "new prefab");
+        File.WriteAllText(ItemLedger.LedgerFile, "later link");
+        Check(blocked(false) && File.Exists(itemPath) && File.Exists(itemPath + ".meta") &&
+            File.ReadAllText(ItemLedger.LedgerFile) == "later link", "Late ledger conflict leaves every earlier asset in place");
+        File.WriteAllText(ItemLedger.LedgerFile, "new ledger");
+        File.Delete(Path.Combine(store, "3.before"));
+        Check(blocked(false) && File.Exists(itemPath), "Missing backup stops the whole operation");
+        File.WriteAllText(Path.Combine(store, "3.before"), "old ledger");
+        File.WriteAllText(itemPath + ".meta", "changed GUID");
+        Check(blocked(false) && File.Exists(itemPath), "Edited meta stops Undo before the asset is removed");
+        File.WriteAllText(itemPath + ".meta", "new GUID");
+        File.WriteAllText("Assets/Added.meta", "folder GUID");
+        File.WriteAllText(Path.Combine(store, "4.after"), "folder GUID");
+        snapshot.files.Add(new PackageImportUndo.FileState { path = "Assets/Added.meta", after = true });
+        File.WriteAllText("Assets/Added/Later.txt", "later");
+        Check(blocked(false) && File.Exists("Assets/Added.meta"), "A new child keeps its parent folder GUID");
+        File.Delete("Assets/Added/Later.txt");
+        snapshot.files.Add(new PackageImportUndo.FileState { path = "Assets/Skipped.txt" });
+        File.WriteAllText("Assets/Skipped.txt", "later");
         PackageImportUndo.Apply(snapshot, store, false);
+        Check(File.ReadAllText("Assets/Skipped.txt") == "later", "An unselected package entry does not own a later file");
         Check(!Directory.Exists("Assets/Added") && File.ReadAllText(ItemLedger.LedgerFile) == "old ledger", "Undo removes imported files and restores ledger");
         Check(File.ReadAllText("Assets/Original.prefab") == "unchanged original", "Undo never rewrites original assets");
+        Directory.CreateDirectory("Assets/Added");
+        File.WriteAllText(itemPath, "replacement");
+        Check(blocked(true) && File.ReadAllText(itemPath) == "replacement" && !File.Exists(itemPath + ".meta") &&
+            File.ReadAllText(ItemLedger.LedgerFile) == "old ledger", "Redo never overwrites a replacement or changes the ledger");
+        File.Delete(itemPath);
+        Check(blocked(true) && !File.Exists("Assets/Added.meta"), "Redo does not assign its GUID to a new directory");
+        Directory.Delete("Assets/Added");
         PackageImportUndo.Apply(snapshot, store, true);
         Check(File.ReadAllText("Assets/Added/Item.prefab") == "new prefab" && File.ReadAllText("Assets/Added/Item.prefab.meta") == "new GUID", "Redo restores prefab and exact meta GUID");
         Check(File.ReadAllText(ItemLedger.LedgerFile) == "new ledger", "Redo restores ledger together");

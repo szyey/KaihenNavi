@@ -537,6 +537,7 @@
   "library.noPackage": "이 상품의 unitypackage가 없습니다. KonoAsset에 저장한 파일을 확인하세요.",
   "library.package": "가져올 unitypackage",
   "library.import": "프로젝트에 추가",
+  "library.importConflict": "프로젝트가 변경되어 가져오기 실행 취소 또는 다시 실행을 중지했습니다. 변경 사항을 백업한 다음 다시 시도하세요. 대상 경로 {0}",
   "library.importBlocked": "패키지를 가져오지 못했습니다. 기존 파일을 다른 내용으로 덮어쓰는 경우 중지합니다. 자세한 이유는 Console에서 확인하세요.",
   "library.goTo": "{0} 열기",
   "outfit.failed": "의상을 입히지 못해 이번 변경을 취소했습니다. Console을 확인하세요.",
