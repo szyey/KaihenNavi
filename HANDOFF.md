@@ -476,7 +476,7 @@ Assets/KaihenNavi/
 
 ## 5. 設計の要点
 
-- **任意依存（README の動作環境と同じ）**：MA は任意・1.10.0 以降。asmdef の名前参照＋versionDefines の `KAIHENNAVI_MA`＋`#if` で有無を切り替え、VPM の必須依存には加えない。[Unity 2022.3 公式文書](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-semver.html) は 2019.1 以降の欠落参照を optional reference 用に許容すると明記。[Unity スタッフの説明](https://discussions.unity.com/t/referencing-optional-assembly-definitions-in-a-package/852096) もこの組み合わせを推奨（欠落時は警告の可能性あり、コードを `#if` で除外すればコンパイルエラーにはしない）。MA なしの Unity 実機導入確認は別途必要。
+- **任意依存（README の動作環境と同じ）**：MA は任意・1.12.0 以降（歩き方の変更に MergeAnimatorMode.Replace が必要）。asmdef の名前参照＋versionDefines の `KAIHENNAVI_MA`＋`#if` で有無を切り替え、VPM の必須依存には加えない。[Unity 2022.3 公式文書](https://docs.unity3d.com/2022.3/Documentation/Manual/upm-semver.html) は 2019.1 以降の欠落参照を optional reference 用に許容すると明記。[Unity スタッフの説明](https://discussions.unity.com/t/referencing-optional-assembly-definitions-in-a-package/852096) もこの組み合わせを推奨（欠落時は警告の可能性あり、コードを `#if` で除外すればコンパイルエラーにはしない）。MA なしの Unity 実機導入確認は別途必要。
 - **元アセットは絶対に書き換えない**: マテリアルは初回変更時に `Assets/KaihenNavi/<アバター名>/Materials/` へ複製し、アバター内の参照をすべて差し替える（`MaterialCopier`）
 - **自動バックアップ**: 「やりたいこと」を選んで最初に何か変える直前に 1 件保存（`BackupService.BeginEdit`）。同じ機能を続けて触っている間は追加しない。保存先は `Assets/KaihenNavi/<アバター名>/Backups/*.asset`、最大 20 件
   - 保存内容: 全 Transform（位置・回転・大きさ・表示）、全レンダラーのマテリアル参照、ツールの複製マテリアルの中身（サブアセットに複製）、BlendShape、View Position、脱ぎ着メニューの定義（`IBackupParticipant` で JSON）

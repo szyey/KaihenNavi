@@ -16,7 +16,7 @@
     "versionDefines": [
         {
             "name": "nadena.dev.modular-avatar",
-            "expression": "1.10.0",
+            "expression": "1.12.0",
             "define": "KAIHENNAVI_MA"
         }
     ],

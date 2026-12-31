@@ -64,6 +64,8 @@ namespace VRC.SDK3.Avatars.Components
     }
 }
 
+// NoMA では、条件分岐から漏れた MA 型の参照もコンパイルエラーにする。
+#if KAIHENNAVI_MA
 namespace nadena.dev.modular_avatar.core
 {
     public enum SubmenuSource { MenuAsset, Children }
@@ -110,7 +112,7 @@ namespace nadena.dev.modular_avatar.core
 
     public enum ShapeChangeType { Delete, Set }
 
-    public struct ChangedShape
+    public class ChangedShape
     {
         public AvatarObjectReference Object;
         public string ShapeName;
@@ -169,6 +171,7 @@ namespace nadena.dev.modular_avatar.core
         public List<ParameterConfig> parameters = new List<ParameterConfig>();
     }
 }
+#endif
 
 namespace VRC.Core
 {
