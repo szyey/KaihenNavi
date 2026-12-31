@@ -57,13 +57,10 @@ namespace Jeni.KaihenNavi
             {
                 var file = Path.Combine(folder, "state.json");
                 if (!File.Exists(file)) continue;
-                try
-                {
-                    var snapshot = JsonUtility.FromJson<Snapshot>(File.ReadAllText(file));
-                    if (snapshot != null && RewriteSnapshot(snapshot, map))
-                        File.WriteAllText(file, JsonUtility.ToJson(snapshot), Encoding.UTF8);
-                }
-                catch (Exception e) { Debug.LogWarning("[KaihenNavi] Import Undo: " + e.Message); }
+                var snapshot = JsonUtility.FromJson<Snapshot>(File.ReadAllText(file));
+                if (snapshot == null) throw new InvalidDataException(file);
+                if (RewriteSnapshot(snapshot, map))
+                    File.WriteAllText(file, JsonUtility.ToJson(snapshot), Encoding.UTF8);
             }
         }
 

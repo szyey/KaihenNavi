@@ -66,6 +66,7 @@ namespace Jeni.KaihenNavi
                 Targets();
                 Paths();
                 MoveAndUndo();
+                InterruptedReplay();
             }
             finally
             {
@@ -79,6 +80,12 @@ namespace Jeni.KaihenNavi
         private static void Hook()
         {
             AssetDatabase.FolderForTests = Directory.Exists;
+            AssetDatabase.GuidForTests = path =>
+            {
+                if (!Directory.Exists(path)) return "";
+                Folder(path);
+                return System.IO.File.ReadAllText(path + ".meta");
+            };
             AssetDatabase.CreateFolderForTests = (parent, name) => Folder(parent + "/" + name);
             AssetDatabase.MoveResultForTests = (from, to) =>
             {
@@ -263,6 +270,115 @@ namespace Jeni.KaihenNavi
             Check(snapshot.files.Select(f => f.path).SequenceEqual(new[] { "Assets/A_kaihen/Cloth/Item/b.prefab", "Assets/A_kaihen/Cloth/Item.meta",
                 "Assets/Shop.meta", ItemLedger.LedgerFile }) && snapshot.directories.SequenceEqual(new[] { "Assets/Shop", "Assets/A_kaihen/Cloth/Item" }),
                 "Import Undo follows moved files and keeps tool files");
+        }
+
+        private static void InterruptedReplay()
+        {
+            Hook();
+            Folder("Assets/One");
+            Folder("Assets/Two");
+            File("Assets/One/a.prefab");
+            File("Assets/Two/b.prefab");
+            var one = AssetDatabase.AssetPathToGUID("Assets/One");
+            var two = AssetDatabase.AssetPathToGUID("Assets/Two");
+            var dataType = typeof(ItemLedger).GetNestedType("LedgerData", BindingFlags.NonPublic);
+            var data = Activator.CreateInstance(dataType, true);
+            var paths = new List<string> { "Assets/One/a.prefab", "Assets/Two/b.prefab" };
+            ((List<LedgerPackage>)dataType.GetField("packages").GetValue(data)).Add(
+                new LedgerPackage { packageName = "Pair", assetPaths = paths });
+            System.IO.File.WriteAllText(ItemLedger.LedgerFile, JsonUtility.ToJson(data));
+            ItemLedger.Invalidate();
+            const string file = "Library/KaihenNavi/Imports/x/state.json";
+            var state = new PackageImportUndo.Snapshot();
+            foreach (string path in paths) state.files.Add(new PackageImportUndo.FileState { path = path, after = true });
+            System.IO.File.WriteAllText(file, JsonUtility.ToJson(state));
+            Action<string> verify = root =>
+            {
+                Check(AssetDatabase.AssetPathToGUID(root + "One") == one && AssetDatabase.AssetPathToGUID(root + "Two") == two,
+                    "Both folders retain their GUIDs at " + root);
+                var expected = new[] { root + "One/a.prefab", root + "Two/b.prefab" };
+                Check(ItemLedger.All()[0].assetPaths.SequenceEqual(expected), "The entire ledger follows " + root);
+                var snapshot = JsonUtility.FromJson<PackageImportUndo.Snapshot>(System.IO.File.ReadAllText(file));
+                Check(snapshot.files.Select(f => f.path).SequenceEqual(expected), "Both import records follow " + root);
+            };
+
+            var moves = new List<SortMove> {
+                new SortMove { from = "Assets/One", to = "Assets/Sorted/One" },
+                new SortMove { from = "Assets/Two", to = "Assets/Sorted/Two" },
+            };
+            Check(ImportSortUndo.Run(new List<string> { "Assets/Sorted" }, moves, null, "test") == null, "Two moves succeed");
+            moves[0].to = "Assets/Unrelated";
+            moves.Clear();
+            var journal = instances.OfType<ImportSortUndo>().Last();
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var applied = typeof(ImportSortUndo).GetField("applied", flags);
+            var observed = typeof(ImportSortUndo).GetField("observed", flags);
+            var pending = typeof(ImportSortUndo).GetField("needsRetry", flags);
+            var retry = typeof(ImportSortUndo).GetMethod("Replay", BindingFlags.NonPublic | BindingFlags.Static);
+            var canRetry = typeof(ImportSortUndo).GetMethod("CanRetry", BindingFlags.NonPublic | BindingFlags.Static);
+            verify("Assets/Sorted/");
+
+            // 逆順で最後になる方を塞いでも、1 件目を移す前に中止する。
+            Folder("Assets/One");
+            var replacement = AssetDatabase.AssetPathToGUID("Assets/One");
+            applied.SetValue(journal, false);
+            Undo.ReplayForTests();
+            Check((bool)observed.GetValue(journal) && (bool)pending.GetValue(journal) && (bool)canRetry.Invoke(null, null),
+                "A blocked Undo remains pending and offers retry");
+            Check(AssetDatabase.AssetPathToGUID("Assets/One") == replacement, "The replacement is not touched");
+            verify("Assets/Sorted/");
+            AssetDatabase.DeleteAsset("Assets/One");
+            retry.Invoke(null, null);
+            Check(!(bool)observed.GetValue(journal) && !(bool)canRetry.Invoke(null, null), "Retry acknowledges Undo after success");
+            verify("Assets/");
+
+            // やり直しの 2 件目で失敗し、最初の 1 件を巻き戻す。
+            var normal = AssetDatabase.MoveResultForTests;
+            AssetDatabase.MoveResultForTests = (from, to) => from == "Assets/Two" ? "Blocked" : normal(from, to);
+            applied.SetValue(journal, true);
+            Undo.ReplayForTests();
+            Check(!(bool)observed.GetValue(journal) && (bool)pending.GetValue(journal), "A failed Redo is still pending");
+            verify("Assets/");
+            AssetDatabase.MoveResultForTests = normal;
+            retry.Invoke(null, null);
+            verify("Assets/Sorted/");
+            Check((bool)observed.GetValue(journal) && !(bool)pending.GetValue(journal), "The second move survives a retry");
+
+            // 戻し操作自体が途中で止まった場合は、動いた分を重ねて移さない。
+            applied.SetValue(journal, false);
+            Undo.ReplayForTests();
+            AssetDatabase.MoveResultForTests = (from, to) =>
+                from == "Assets/Two" || from == "Assets/Sorted/One" ? "Busy" : normal(from, to);
+            applied.SetValue(journal, true);
+            Undo.ReplayForTests();
+            Check(Directory.Exists("Assets/Sorted/One") && Directory.Exists("Assets/Two") && (bool)pending.GetValue(journal),
+                "Interrupted rollback preserves the actual partial state");
+            AssetDatabase.MoveResultForTests = normal;
+            retry.Invoke(null, null);
+            verify("Assets/Sorted/");
+
+            // 同じパスの別 GUID を、元の品物として持ち出さない。
+            normal("Assets/Sorted/One", "Assets/Held");
+            Folder("Assets/Sorted/One");
+            applied.SetValue(journal, false);
+            Undo.ReplayForTests();
+            Check((bool)pending.GetValue(journal) && Directory.Exists("Assets/Sorted/Two") && !Directory.Exists("Assets/One"),
+                "A different source GUID blocks the whole plan");
+            AssetDatabase.DeleteAsset("Assets/Sorted/One");
+            normal("Assets/Held", "Assets/Sorted/One");
+            retry.Invoke(null, null);
+            verify("Assets/");
+
+            // 台帳の次に控えの更新が失敗しても完了にはせず、修復後の再試行で両方をそろえる。
+            var valid = System.IO.File.ReadAllText(file);
+            System.IO.File.WriteAllText(file, "invalid");
+            applied.SetValue(journal, true);
+            Undo.ReplayForTests();
+            Check((bool)pending.GetValue(journal) && !(bool)observed.GetValue(journal) && Directory.Exists("Assets/One"),
+                "Failed metadata updates do not acknowledge Redo");
+            System.IO.File.WriteAllText(file, valid);
+            retry.Invoke(null, null);
+            verify("Assets/Sorted/");
         }
 
         private static void MoveAndUndo()
