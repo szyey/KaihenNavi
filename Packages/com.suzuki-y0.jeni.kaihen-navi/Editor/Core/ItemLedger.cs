@@ -22,6 +22,10 @@ namespace Jeni.KaihenNavi
     internal sealed class LedgerPackage
     {
         public string packageName;
+        // 手で結び付ける商品を変えても、取り込み元と Undo 用の行 ID は変更しない。
+        public string recordId;
+        public string sourceProductId;
+        public string sourceArchive;
         public string importedAt;
         public bool scanned;
         public string konoAssetId;
@@ -50,6 +54,8 @@ namespace Jeni.KaihenNavi
         internal const string LedgerFile = LedgerPath;
 
         private const string PendingKey = "KaihenNavi.ItemLedger.Pending";
+        private const string ProductKey = "KaihenNavi.ItemLedger.ImportProduct";
+        private const string ArchiveKey = "KaihenNavi.ItemLedger.ImportArchive";
 
         [Serializable]
         private sealed class LedgerData
@@ -132,11 +138,12 @@ namespace Jeni.KaihenNavi
             return package.konoResolved;
         }
 
-        private static string LinkKey(LedgerPackage package)
+        internal static string LinkKey(LedgerPackage package)
         {
-            return package.scanned ? "folder:" + package.commonFolder + "\n" +
-                (package.assetPaths ?? new List<string>()).OrderBy(p => p, StringComparer.Ordinal).FirstOrDefault()
-                : "package:" + package.packageName;
+            if (!string.IsNullOrEmpty(package.recordId)) return "record:" + package.recordId;
+            // 旧形式の行は、表示名だけでなくフォルダと先頭のファイルでも区別する。
+            var first = (package.assetPaths ?? new List<string>()).OrderBy(p => p, StringComparer.Ordinal).FirstOrDefault();
+            return (package.scanned ? "folder:" : "legacy:" + package.packageName + "\n") + package.commonFolder + "\n" + first;
         }
 
         public static void SetKonoItemForPath(string path, KonoAssetItem item)
@@ -166,7 +173,7 @@ namespace Jeni.KaihenNavi
                 // 常にディスクから読み、古い表示の台帳で新しい取り込みを上書きしない。
                 var packages = ReadPackages();
                 var key = LinkKey(package);
-                var current = packages.FirstOrDefault(p => p != null && LinkKey(p) == key);
+                var current = packages.SingleOrDefault(p => p != null && LinkKey(p) == key);
                 if (current == null) return;
                 KonoAssetLedgerLinkUndo state;
                 if (!LinkUndo.TryGetValue(key, out state))
@@ -215,11 +222,15 @@ namespace Jeni.KaihenNavi
         {
             if (product == null || !KonoAssetLink.Packages(product).Contains(path)) return;
             if (!PackageImportUndo.Begin(path)) return;
-            SessionState.SetString("KaihenNavi.ItemLedger.ImportProduct", product.id);
-            try { AssetDatabase.ImportPackage(path, true); }
+            try
+            {
+                SessionState.SetString(ProductKey, product.id);
+                SessionState.SetString(ArchiveKey, KonoAssetLink.ArchiveName(product, path));
+                AssetDatabase.ImportPackage(path, true);
+            }
             catch
             {
-                SessionState.EraseString("KaihenNavi.ItemLedger.ImportProduct");
+                ClearPending();
                 PackageImportUndo.Cancel();
                 throw;
             }
@@ -269,32 +280,61 @@ namespace Jeni.KaihenNavi
                 var pending = ReadPending();
                 // 保存した JSON 自身のインポートを収集しないよう先に終了する。
                 SessionState.EraseString(PendingKey);
-                if (pending == null || pending.packageName != packageName) return;
+                if (pending == null || pending.packageName != packageName || pending.paths == null || pending.paths.Count == 0) return;
                 // 壊れた台帳を空の台帳で上書きしない。読めなければ警告だけで終了する。
                 var packages = ReadPackages();
-                var package = packages.FirstOrDefault(p => p != null && !p.scanned && p.packageName == packageName);
-                if (package == null)
-                {
-                    package = new LedgerPackage { packageName = packageName };
-                    packages.Add(package);
-                }
-                package.importedAt = DateTime.UtcNow.ToString("o");
-                package.assetPaths = (package.assetPaths ?? new List<string>()).Concat(pending.paths)
-                    .Distinct().OrderBy(p => p, StringComparer.Ordinal).ToList();
-                package.commonFolder = CommonFolder(package.assetPaths);
-                package.prefabs = package.assetPaths.Where(p => p.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                    .Select(p => new LedgerPrefab { path = p, kind = Classify(p) }).ToList();
-                package.scanned = false;
-                if (!package.konoAssetManual)
-                {
-                    var selectedId = SessionState.GetString("KaihenNavi.ItemLedger.ImportProduct", "");
-                    var linked = KonoAssetLink.Find(selectedId) ?? KonoAssetLink.FindByPackageName(packageName);
-                    if (linked != null) package.konoAssetId = linked.id;
-                }
+                RecordImport(packages, packageName, pending.paths, SessionState.GetString(ProductKey, ""),
+                    SessionState.GetString(ArchiveKey, ""));
                 Save(packages);
-                SessionState.EraseString("KaihenNavi.ItemLedger.ImportProduct");
             }
             catch (Exception e) { Warn(e); }
+            finally { ClearPending(); }
+        }
+
+        internal static LedgerPackage RecordImport(List<LedgerPackage> packages, string name, List<string> paths,
+            string selectedId, string archive)
+        {
+            var selected = !string.IsNullOrEmpty(selectedId);
+            var candidates = packages.Where(p => p != null && !p.scanned && p.packageName == name);
+            // 旧データの推測によるリンクは取り込み元の証明にならない。同名だけでは統合しない。
+            // 外部から直接取り込んだ場合は、ファイル一覧まで完全に一致する行だけを再利用する。
+            var package = selected
+                ? candidates.SingleOrDefault(p => p.sourceProductId == selectedId && p.sourceArchive == archive)
+                : candidates.SingleOrDefault(p => !string.IsNullOrEmpty(p.recordId) &&
+                    string.IsNullOrEmpty(p.sourceProductId) && paths.Count > 0 && p.assetPaths != null &&
+                    new HashSet<string>(p.assetPaths, StringComparer.Ordinal).SetEquals(paths));
+            if (package == null)
+            {
+                package = new LedgerPackage
+                {
+                    packageName = name, recordId = Guid.NewGuid().ToString("N"),
+                    sourceProductId = selectedId, sourceArchive = archive
+                };
+                packages.Add(package);
+            }
+            package.importedAt = DateTime.UtcNow.ToString("o");
+            package.assetPaths = (package.assetPaths ?? new List<string>()).Concat(paths)
+                .Distinct().OrderBy(p => p, StringComparer.Ordinal).ToList();
+            package.commonFolder = CommonFolder(package.assetPaths);
+            package.prefabs = package.assetPaths.Where(p => p.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                .Select(p => new LedgerPrefab { path = p, kind = Classify(p) }).ToList();
+            if (!package.konoAssetManual)
+            {
+                if (selected) package.konoAssetId = selectedId;
+                else
+                {
+                    var linked = KonoAssetLink.FindByPackageName(name);
+                    if (linked != null) package.konoAssetId = linked.id;
+                }
+            }
+            return package;
+        }
+
+        private static void ClearPending()
+        {
+            SessionState.EraseString(PendingKey);
+            SessionState.EraseString(ProductKey);
+            SessionState.EraseString(ArchiveKey);
         }
 
         private static void Save(List<LedgerPackage> packages)
@@ -304,7 +344,12 @@ namespace Jeni.KaihenNavi
                 WorkFolders.EnsureReadme();
                 WorkFolders.Ensure(WorkFolders.Root + "/Ledger");
                 // 取り込み・発見の記録はシーンの Undo とは独立して保存する。
-                File.WriteAllText(LedgerPath, JsonUtility.ToJson(new LedgerData { packages = packages }, true), new UTF8Encoding(false));
+                WorkFolders.SaveJson(LedgerPath, JsonUtility.ToJson(new LedgerData { packages = packages }, true),
+                    text =>
+                    {
+                        var roundTrip = JsonUtility.FromJson<LedgerData>(text);
+                        return roundTrip != null && roundTrip.packages != null && roundTrip.packages.Count == packages.Count;
+                    });
                 AssetDatabase.ImportAsset(LedgerPath);
             }
             finally { _cachedPackages = null; _recordsByPath = null; _projectItems = null; }
@@ -443,7 +488,7 @@ namespace Jeni.KaihenNavi
 
         private static void Cancelled(string packageName)
         {
-            try { SessionState.EraseString(PendingKey); SessionState.EraseString("KaihenNavi.ItemLedger.ImportProduct"); }
+            try { ClearPending(); }
             catch (Exception e) { Warn(e); }
         }
 
