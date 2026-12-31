@@ -151,6 +151,12 @@ internal static class LightMenuTests
         catch (IOException) { rejected = true; }
         finally { EditorUtility.DirtyForTests = null; }
         Check(rejected && Controller(ctx) == old, "未保存のままなら参照を変えない");
+        rejected = false;
+        AssetDatabase.SaveForTests = o => Paths.Remove(o);
+        try { LightMenu.Create(ctx, "Light", 1, "update"); }
+        catch (IOException) { rejected = true; }
+        finally { AssetDatabase.SaveForTests = save; }
+        Check(rejected && Controller(ctx) == old, "保存中にパスが変わった場合も元の参照を維持");
         LightMenu.Create(ctx, "Light", 1, "retry");
         Check(Controller(ctx) != old && Assets[Paths[old]] == old, "失敗後の再試行");
     }

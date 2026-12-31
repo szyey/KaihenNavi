@@ -123,8 +123,8 @@ namespace Jeni.KaihenNavi
                 EditorUtility.SetDirty(state);
                 EditorUtility.SetDirty(controller);
                 AssetDatabase.SaveAssetIfDirty(controller);
-                if (EditorUtility.IsDirty(controller) || AssetDatabase.LoadAssetAtPath<AnimatorController>(path) != controller ||
-                    AssetDatabase.GetAssetPath(clip) != path)
+                if (EditorUtility.IsDirty(controller) || AssetDatabase.GetAssetPath(controller) != path ||
+                    AssetDatabase.GetAssetPath(clip) != path || AssetDatabase.LoadAssetAtPath<AnimatorController>(path) != controller)
                     throw new IOException(L10n.Tr("light.slider.failed"));
                 return controller;
             }
@@ -165,7 +165,7 @@ namespace Jeni.KaihenNavi
                 throw new System.InvalidOperationException(L10n.Tr("light.slider.conflict"));
             var controller = BuildController(avatar);
             // アセットの保存中にもエディタのコールバックが走り得るので、更新直前にもう一度調べる。
-            if (!TryFind(avatar, out var go) || go != existing)
+            if (!TryFind(avatar, out var go) || !ReferenceEquals(go, existing))
                 throw new System.InvalidOperationException(L10n.Tr("light.slider.conflict"));
             if (go != null)
             {
