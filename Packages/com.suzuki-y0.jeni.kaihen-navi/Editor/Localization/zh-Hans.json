@@ -446,6 +446,7 @@
   "innerColor.noneSelected": "请选择要上色的头发。",
   "innerColor.done": "已应用颜色。调整后稍等片刻，预览就会更新。",
   "innerColor.doneElapsed": "颜色已应用（{0}秒）。调整后，预览会稍等片刻再更新。",
+  "innerColor.fileConflict": "文件或保存位置已更改，已停止内层发色的文件操作。请检查“{0}”及其 .meta 文件。",
   "innerColor.failed": "无法应用颜色：{0}",
   "innerColor.restored": "已恢复修改前的头发网格和材质。",
   "undo.innerColor": "改变头发内侧颜色",

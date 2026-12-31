@@ -446,6 +446,7 @@
   "innerColor.noneSelected": "変える髪を選んでください。",
   "innerColor.done": "色を反映しました。調整すると、少し待ってから見た目が変わります。",
   "innerColor.doneElapsed": "色を反映しました（{0}秒）。調整すると、少し待ってから見た目が変わります。",
+  "innerColor.fileConflict": "ファイルや保存先が変更されたため、インナーカラーのファイル操作を中止しました。「{0}」と .meta を確認してください。",
   "innerColor.failed": "色を反映できませんでした：{0}",
   "innerColor.restored": "髪の形とマテリアルを、変更する前に戻しました。",
   "undo.innerColor": "髪の内側の色を変える",

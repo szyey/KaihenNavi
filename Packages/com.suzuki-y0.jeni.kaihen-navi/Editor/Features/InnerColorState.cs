@@ -177,8 +177,18 @@ namespace Jeni.KaihenNavi
             if (state != null) state.Normalize();
             if (state != null || !create) return state;
             WorkFolders.Ensure(WorkFolders.Backups(avatar.gameObject));
+            InnerColorAssets.RequireVacant(path);
             state = CreateInstance<InnerColorState>();
-            AssetDatabase.CreateAsset(state, path);
+            try
+            {
+                AssetDatabase.CreateAsset(state, path);
+                if (AssetDatabase.GetAssetPath(state) != path) throw new System.IO.IOException(L10n.Tr("innerColor.fileConflict", path));
+            }
+            catch
+            {
+                if (!EditorUtility.IsPersistent(state)) DestroyImmediate(state);
+                throw;
+            }
             return state;
         }
 

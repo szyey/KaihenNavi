@@ -446,6 +446,7 @@
   "innerColor.noneSelected": "Select some hair to color.",
   "innerColor.done": "Color applied. After adjusting a setting, wait a moment for the preview to update.",
   "innerColor.doneElapsed": "Color applied ({0} s). After an adjustment, the preview updates after a short pause.",
+  "innerColor.fileConflict": "The file or its location has changed. Inner color file operations stopped. Check “{0}” and its .meta file.",
   "innerColor.failed": "Could not apply the color: {0}",
   "innerColor.restored": "The original hair mesh and materials have been restored.",
   "undo.innerColor": "Change inner hair color",
