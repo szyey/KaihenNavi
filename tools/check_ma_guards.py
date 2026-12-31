@@ -9,6 +9,7 @@ import sys
 
 SYMBOL = "KAIHENNAVI_MA"
 PACKAGE = "nadena.dev.modular-avatar"
+MIN_VERSION = "1.12.0"  # 歩き方の変更で MergeAnimatorMode.Replace を使用
 NAMESPACE = "nadena.dev.modular_avatar"
 LITERALS = re.compile(
     r'//[^\n]*|/\*.*?\*/|(?:\$@|@\$|@)"(?:""|[^"])*"'
@@ -120,10 +121,9 @@ def source_errors(source, names):
 
 
 def version_errors(asmdef):
-    entries = asmdef.get('versionDefines', [])
-    if not any(entry.get('name') == PACKAGE and entry.get('define') == SYMBOL
-               and entry.get('expression') == '1.10.0' for entry in entries):
-        return [f"versionDefines must define {SYMBOL} for {PACKAGE} >= 1.10.0"]
+    entries = [entry for entry in asmdef.get('versionDefines', []) if entry.get('define') == SYMBOL]
+    if len(entries) != 1 or entries[0].get('name') != PACKAGE or entries[0].get('expression') != MIN_VERSION:
+        return [f"versionDefines must define {SYMBOL} only for {PACKAGE} >= {MIN_VERSION}"]
     return []
 
 
@@ -133,6 +133,12 @@ def main():
     asmdef = editor / 'Jeni.KaihenNavi.Editor.asmdef'
     errors = [f"{asmdef.relative_to(repo)}: {error}"
               for error in version_errors(json.loads(asmdef.read_text(encoding='utf-8')))]
+    for locale in ("ja", "en", "zh-Hans", "ko"):
+        path = editor / "Localization" / (locale + ".json")
+        messages = json.loads(path.read_text(encoding="utf-8"))
+        for screen in ("toggle", "outfit", "body", "walk", "menu"):
+            if MIN_VERSION not in messages.get(screen + ".needMa", ""):
+                errors.append(f"{path.relative_to(repo)}: {screen}.needMa must mention {MIN_VERSION}")
     names = ma_type_names((repo / 'tools/stubs/VrcAndMaStubs.cs').read_text(encoding='utf-8'))
     files = sorted(editor.rglob('*.cs'))
     for path in files:

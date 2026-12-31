@@ -55,10 +55,13 @@ check('#if OTHER + 1\n#endif', False)
 check('#define KAIHENNAVI_MA', False)
 check('#undef KAIHENNAVI_MA', False)
 
-entry = {'name': 'nadena.dev.modular-avatar', 'expression': '1.10.0', 'define': 'KAIHENNAVI_MA'}
+entry = {'name': 'nadena.dev.modular-avatar', 'expression': '1.12.0', 'define': 'KAIHENNAVI_MA'}
 assert not version_errors({'versionDefines': [entry]})
 checks += 1
 for asmdef in ({}, {'versionDefines': []},
+               {'versionDefines': [dict(entry, expression='1.10.0')]},
+               {'versionDefines': [dict(entry, expression='1.11.0')]},
+               {'versionDefines': [entry, dict(entry, expression='1.10.0')]},
                *({'versionDefines': [dict(entry, **{key: 'wrong'})]} for key in entry)):
     assert version_errors(asmdef), asmdef
     checks += 1
