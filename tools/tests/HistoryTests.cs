@@ -7,6 +7,7 @@ using System.Reflection;
 using Jeni.KaihenNavi;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 using VRC.SDK3.Avatars.Components;
 using Object = UnityEngine.Object;
@@ -73,14 +74,90 @@ internal static class HistoryTests
         return new VRCAvatarDescriptor { name = go.name, gameObject = go, transform = root };
     }
 
-    /// <summary>起動時の片付けで、どこからも参照されない、起動前からある焼いた画像だけを消す。</summary>
-    private static void SweepBakesChecks()
+    private static void OwnershipChecks()
+    {
+        var first = new GameObject("Model");
+        var second = new GameObject("Model");
+        var avatar = first.AddComponent<VRCAvatarDescriptor>();
+        var twin = second.AddComponent<VRCAvatarDescriptor>();
+        var a = first.AddComponent<MeshRenderer>();
+        var b = second.AddComponent<MeshRenderer>();
+        var shared = new Material((Shader)null) { name = "Hair" };
+        a.sharedMaterials = new[] { shared };
+        b.sharedMaterials = new[] { shared };
+        var scene = new Scene { rootsForTests = new[] { first, second }, validForTests = true, isLoaded = true, handle = 30 };
+        var oldId = GlobalObjectId.IdForTests;
+        var oldRoot = PrefabUtility.RootForTests;
+        var oldPath = PrefabUtility.PathForTests;
+        var oldInstantiate = Object.InstantiateForTests;
+        var oldFind = AssetDatabase.FindForTests;
+        try
+        {
+            PrefabUtility.RootForTests = null;
+            GlobalObjectId.IdForTests = o => "saved-" + o.GetInstanceID();
+            Object.InstantiateForTests = o => new Material((Material)o);
+            first.scene = second.scene = SceneManager.sceneForTests = scene;
+            SceneManager.sceneCount = 1;
+            var folder = WorkFolders.ForAvatar(first);
+            Check(folder != WorkFolders.ForAvatar(second) && folder == WorkFolders.ForAvatar(first),
+                "Unsaved same-name avatars have stable independent working folders");
+            Assets.Add(WorkFolders.Materials(first) + "/Shared.mat", shared);
+            Check(WorkFolders.IsOwnedBy(shared, first) && !WorkFolders.IsOwnedBy(shared, second),
+                "The second avatar never adopts a same-name material folder");
+
+            var saved = new BackupService();
+            saved.BeginEdit(avatar, "body");
+            Check(((BackupSnapshot)Get(saved, "_pending")).materials.Count == 0,
+                "Shared material contents are not overwritten by history");
+            saved.CancelPending();
+            var edited = MaterialCopier.EnsureOwned(avatar, shared, "Color");
+            Check(a.sharedMaterials[0] == edited && edited != shared && b.sharedMaterials[0] == shared,
+                "Editing the original avatar first detaches the shared material");
+            Check(MaterialCopier.EnsureOwned(avatar, edited, "Color") == edited,
+                "A private material is reused");
+            var other = MaterialCopier.EnsureOwned(twin, shared, "Color");
+            Check(b.sharedMaterials[0] == other && other != shared && WorkFolders.IsOwnedBy(other, second) &&
+                a.sharedMaterials[0] == edited, "Editing the twin writes only to its own folder");
+
+            var folderAsset = new GameObject("Folder");
+            Assets.Add(folder, folderAsset);
+            AssetDatabase.SetLabels(folderAsset, new[] { "custom" });
+            scene.path = "Assets/Saved.unity";
+            first.scene = second.scene = scene;
+            WorkFolders.RememberOwner(first);
+            Check(AssetDatabase.GetLabels(folderAsset).Contains("custom") && AssetDatabase.GetLabels(folderAsset).Length == 2,
+                "First save preserves existing labels and marks the working folder");
+            SessionState.ValuesForTests.Clear();
+            AssetDatabase.FindForTests = (filter, folders) => AssetDatabase.GetLabels(folderAsset).Any(l => filter == "l:" + l)
+                ? new[] { folder } : new string[0];
+            Check(WorkFolders.ForAvatar(first) == folder && WorkFolders.ForAvatar(second) != folder,
+                "Only the original avatar can recover the unsaved folder after restart");
+            PrefabUtility.RootForTests = first;
+            PrefabUtility.PathForTests = WorkFolders.AvatarsRoot + "/Mine/Mine.prefab";
+            Check(WorkFolders.ForAvatar(first) == WorkFolders.AvatarsRoot + "/Mine", "Existing edited prefab keeps its folder");
+        }
+        finally
+        {
+            SceneManager.sceneCount = 0;
+            SceneManager.sceneForTests = default(Scene);
+            GlobalObjectId.IdForTests = oldId;
+            PrefabUtility.RootForTests = oldRoot;
+            PrefabUtility.PathForTests = oldPath;
+            Object.InstantiateForTests = oldInstantiate;
+            AssetDatabase.FindForTests = oldFind;
+        }
+    }
+
+    /// <summary>画像整理の候補は手動で確認する。参照を見落としても削除しない。</summary>
+    private static void BakeCandidateChecks()
     {
         var oldDirectory = Environment.CurrentDirectory;
         var temp = Path.Combine(Path.GetTempPath(), "kaihennavi-sweep-" + Guid.NewGuid().ToString("N"));
         var oldFind = AssetDatabase.FindForTests;
         var oldDelete = AssetDatabase.DeleteForTests;
         var oldDependencies = AssetDatabase.DependenciesForTests;
+        var oldPaths = AssetDatabase.PathsForTests;
+        var oldFolders = AssetDatabase.FolderForTests;
         var oldImporter = AssetImporter.LoadForTests;
         var oldResources = Resources.FindForTests;
         try
@@ -92,19 +169,25 @@ internal static class HistoryTests
             var used = folder + "/Body_2nd 1.png";
             var fresh = folder + "/Body_2nd 2.png";
             var foreign = folder + "/Photo.png";
-            foreach (var path in new[] { unused, used, fresh, foreign }) File.WriteAllBytes(path, new byte[] { 1 });
-            AssetDatabase.FindForTests = (filter, folders) => filter == "t:Texture2D" ? new[] { unused, used, fresh, foreign } :
-                filter == "t:Material" ? new[] { "Assets/Mat.mat" } : new string[0];
-            AssetDatabase.DependenciesForTests = roots => roots.Contains("Assets/Mat.mat") ? new[] { used } : new string[0];
+            var palette = folder + "/Palette.png";
+            var animation = folder + "/Clip.png";
+            var images = new[] { unused, used, fresh, foreign, palette, animation };
+            foreach (var path in images) File.WriteAllBytes(path, new byte[] { 1 });
+            AssetDatabase.FindForTests = (filter, folders) => filter == "t:Texture2D" ? images : new string[0];
+            AssetDatabase.FolderForTests = Directory.Exists;
+            AssetDatabase.PathsForTests = () => images.Concat(new[] { "Assets/Mat.mat", "Assets/Palette.asset", "Assets/Clip.anim" }).ToArray();
+            AssetDatabase.DependenciesForTests = roots => roots.Select(p => p == "Assets/Mat.mat" ? used :
+                p == "Assets/Palette.asset" ? palette : p == "Assets/Clip.anim" ? animation : p).ToArray();
             AssetImporter.LoadForTests = path => new AssetImporter
                 { assetPath = path, userData = path == foreign ? "" : "kaihen-navi-color-source:0123" };
             Resources.FindForTests = type => new Object[0];
             var deleted = new List<string>();
             AssetDatabase.DeleteForTests = path => deleted.Add(path);
             var start = new DateTime(2000, 1, 1);
-            var removed = ColorLayers.SweepUnusedBakes(start, path => path == fresh ? start : start.AddDays(-1));
-            Check(removed == 1 && deleted.SequenceEqual(new[] { unused }),
-                "Startup sweep deletes only unreferenced tool-baked images written before this editor session");
+            var candidates = ColorLayers.FindBakeCandidates(start, path => path == fresh ? start : start.AddDays(-1));
+            Check(candidates.SequenceEqual(new[] { unused }),
+                "External .asset, animation, material, fresh and unrelated images are not candidates");
+            Check(deleted.Count == 0, "No automatic deletion, even for a candidate referenced only by unsaved data");
         }
         finally
         {
@@ -112,6 +195,8 @@ internal static class HistoryTests
             AssetDatabase.FindForTests = oldFind;
             AssetDatabase.DeleteForTests = oldDelete;
             AssetDatabase.DependenciesForTests = oldDependencies;
+            AssetDatabase.PathsForTests = oldPaths;
+            AssetDatabase.FolderForTests = oldFolders;
             AssetImporter.LoadForTests = oldImporter;
             Resources.FindForTests = oldResources;
             try { Directory.Delete(temp, true); } catch (IOException) { }
@@ -342,7 +427,8 @@ internal static class HistoryTests
         Assets.Remove(WorkFolders.AvatarsRoot + "/Unsaved/Backups/earlier.asset");
         Assets.Remove(WorkFolders.AvatarsRoot + "/Unsaved/Backups/current.asset");
         BackupService.InvalidateCache();
-        SweepBakesChecks();
+        BakeCandidateChecks();
+        OwnershipChecks();
 
         // 保存前のシーンでは、この起動中に同じシーンで取った同名のバックアップだけを同じアバターとみなす。
         var sameAvatar = typeof(BackupService).GetMethod("SameAvatar", Static);

@@ -56,6 +56,7 @@
   "feature.thumbnail.title": "想做出好看的缩略图",
   "feature.thumbnail.desc": "用不易让脸部变形的视角拍出好看的照片",
   "feature.thumbnail.icon": "照",
+  "color.reviewBakes": "有 {0} 张图片可供检查。没有删除文件。请确认未保存的更改和脚本中的引用。",
   "color.safe": "原始的颜色设置（材质）不会被修改。修改前会自动复制一份，只修改副本。",
   "color.where": "要改变哪里的颜色？",
   "color.noneInPart": "没有找到这个部位的颜色设置。请选择其他部位，或在其他部位列表右侧把项目改到这个部位。",

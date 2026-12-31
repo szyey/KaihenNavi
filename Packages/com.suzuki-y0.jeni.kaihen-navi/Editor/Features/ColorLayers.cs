@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -14,7 +13,7 @@ namespace Jeni.KaihenNavi
     /// 層の色（_Color2nd など）はその場で変え、層のテクスチャは色を変えた複製（PNG）を作って差し替える。
     /// 元のテクスチャは書き換えない。複製の画像には元テクスチャの GUID を覚えさせ、何度変えても元から作り直す。
     /// 焼くたびに空いている名前の新しい画像を作り、差し替えを Undo に載せる（同じ画像を書き換えると Ctrl+Z・履歴で色が戻らない）。
-    /// 前の画像は、どのマテリアル・履歴からも参照されなくなったものだけ消す。
+    /// 保存前の参照や、文字列で読み込む画像を確実に特定できないため、古い画像を自動削除しない。
     /// </summary>
     internal static class ColorLayers
     {
@@ -108,7 +107,6 @@ namespace Jeni.KaihenNavi
         /// <summary>層のテクスチャを、色を変えた複製に差し替える（重いので、スライダーを離してから呼ぶ）。</summary>
         public static void BakeTextures(Material material, float hue, float saturation, float brightness, string undoName)
         {
-            var stale = new HashSet<string>();
             foreach (var layer in Layers)
             {
                 if (!IsUsed(material, layer)) continue;
@@ -125,7 +123,6 @@ namespace Jeni.KaihenNavi
                     Undo.RecordObject(material, undoName);
                     material.SetTexture(property, source);
                     EditorUtility.SetDirty(material);
-                    CollectStale(material, layer, current, stale);
                     continue;
                 }
 
@@ -137,10 +134,7 @@ namespace Jeni.KaihenNavi
                 Undo.RecordObject(material, undoName);
                 material.SetTexture(property, baked);
                 EditorUtility.SetDirty(material);
-                CollectStale(material, layer, current, stale);
             }
-
-            DeleteUnused(material, stale);
         }
 
         /// <summary>
@@ -170,9 +164,6 @@ namespace Jeni.KaihenNavi
             Undo.RecordObject(material, undoName);
             material.SetTexture(property, baked);
             EditorUtility.SetDirty(material);
-            var stale = new HashSet<string>();
-            CollectStale(material, "main", current, stale);
-            DeleteUnused(material, stale);
         }
 
         /// <summary>色をのせるのをやめて、元のメインの画像に戻す。</summary>
@@ -273,90 +264,50 @@ namespace Jeni.KaihenNavi
             return path == null ? null : AssetDatabase.GenerateUniqueAssetPath(path);
         }
 
-        /// <summary>差し替えで外れた画像と、同じマテリアル・層の焼いた画像を、片付けの候補にする。</summary>
-        private static void CollectStale(Material material, string layer, Texture2D replaced, HashSet<string> stale)
+        [MenuItem("Tools/かいへんナビの画像整理候補を表示", false, 1)]
+        private static void ListBakeCandidates()
         {
-            // 旧名（マテリアルの名前で付けた画像）も、外れたものは候補にする。参照が残っていれば消さない。
-            if (replaced != null && SourceOf(replaced) != null) stale.Add(AssetDatabase.GetAssetPath(replaced));
-            var path = BakedPath(material, layer);
-            if (path == null) return;
-            var folder = Path.GetDirectoryName(path).Replace('\\', '/');
-            var pattern = "^" + Regex.Escape(Path.GetFileNameWithoutExtension(path)) + @"(?: \d+)?\.png$";
-            if (!Directory.Exists(folder)) return;
-            foreach (var file in Directory.GetFiles(folder, "*.png"))
-            {
-                var candidate = file.Replace('\\', '/');
-                var importer = AssetImporter.GetAtPath(candidate);
-                if (Regex.IsMatch(Path.GetFileName(candidate), pattern) && importer != null &&
-                    (importer.userData ?? "").StartsWith(SourceTag)) stale.Add(candidate);
-            }
+            var files = FindBakeCandidates(BackupService.SessionStart, File.GetLastWriteTime);
+            Debug.Log("[KaihenNavi] " + L10n.Tr("color.reviewBakes", files.Length) + "\n" + string.Join("\n", files));
         }
 
         /// <summary>
-        /// どこからも参照されない焼いた画像を消す。開いているマテリアル（未保存の履歴を含む）、プロジェクトのマテリアル、
-        /// 履歴（バックアップ）を参照元に数える。Ctrl+Z で戻れる前の状態は、その操作の前の履歴が指しているので残る。
+        /// 整理候補を調べるだけ。未保存のオブジェクトや動的な読み込みの参照は検出できないので、削除は行わない。
+        /// プロジェクト全体の依存関係取得は、メニューから明示的に呼ばれたときだけ行う。
         /// </summary>
-        private static void DeleteUnused(Material material, HashSet<string> stale)
+        internal static string[] FindBakeCandidates(System.DateTime sessionStart, System.Func<string, System.DateTime> lastWrite)
         {
-            stale.RemoveWhere(p => string.IsNullOrEmpty(p) || !WorkFolders.IsToolPath(p) || !File.Exists(p));
-            // この起動のあいだに書いた画像は Ctrl+Z で戻る先になり得る（スライダーを続けて動かした手順は
-            // 履歴では 1 件にまとまるので、履歴の参照だけでは守れない）。消すのは次の起動時の片付けに任せる
-            stale.RemoveWhere(p => File.GetLastWriteTime(p) >= BackupService.SessionStart);
-            if (stale.Count == 0) return;
-            // ディスク上の参照を数える前に、差し替えたマテリアルを保存する
-            AssetDatabase.SaveAssetIfDirty(material);
-            DeleteUnreferenced(stale, "t:BackupSnapshot t:Prefab", WorkFolders.Root);
-        }
-
-        /// <summary>
-        /// 起動時の片付け：ツールのフォルダにある焼いた画像のうち、どこからも参照されないものを消す。
-        /// 焼いた画像は、同じマテリアル・層を焼き直したときにしか片付かず、それを指していた履歴は起動時に消えるので、ここで拾う。
-        /// Undo が指し得るのはこの起動後に書いたファイルだけなので、起動前から変わっていない画像に限る。
-        /// 起動時（BackupMaintenance で古い履歴を消した後）だけ呼ぶ。
-        /// </summary>
-        /// <returns>消した数。</returns>
-        internal static int SweepUnusedBakes(System.DateTime sessionStart, System.Func<string, System.DateTime> lastWrite)
-        {
-            if (!AssetDatabase.IsValidFolder(WorkFolders.Root)) return 0;
-            var stale = new HashSet<string>();
+            var candidates = new HashSet<string>();
+            if (!AssetDatabase.IsValidFolder(WorkFolders.Root)) return new string[0];
             foreach (var guid in AssetDatabase.FindAssets("t:Texture2D", new[] { WorkFolders.Root }))
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
-                if (string.IsNullOrEmpty(path) || !path.EndsWith(".png", System.StringComparison.OrdinalIgnoreCase)) continue;
-                if (!WorkFolders.IsToolPath(path) || !File.Exists(path) || lastWrite(path) >= sessionStart) continue;
+                if (!WorkFolders.IsToolPath(path) || !path.EndsWith(".png", System.StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(path) || lastWrite(path) >= sessionStart) continue;
                 var importer = AssetImporter.GetAtPath(path);
-                if (importer != null && (importer.userData ?? "").StartsWith(SourceTag)) stale.Add(path);
+                if (importer != null && (importer.userData ?? "").StartsWith(SourceTag)) candidates.Add(path);
             }
-
-            if (stale.Count == 0) return 0;
-            // 起動時はまとめて 1 回なので、ツール外のプレハブ・シーン・アニメーションも参照元に数える（消しすぎないように）
-            return DeleteUnreferenced(stale, "t:BackupSnapshot t:Prefab t:Scene t:AnimationClip", "Assets");
-        }
-
-        /// <summary>stale のうち、開いているマテリアル・プロジェクトのマテリアル・folder の中の filter に当たるもののどれからも参照されないものを消す。</summary>
-        /// <returns>消した数。</returns>
-        private static int DeleteUnreferenced(HashSet<string> stale, string filter, string folder)
-        {
-            var used = new HashSet<string>();
+            if (candidates.Count == 0) return new string[0];
             foreach (var loaded in Resources.FindObjectsOfTypeAll<Material>())
             {
                 if (loaded == null) continue;
                 foreach (var name in loaded.GetTexturePropertyNames())
                 {
                     var texture = loaded.GetTexture(name);
-                    if (texture != null) used.Add(AssetDatabase.GetAssetPath(texture));
+                    if (texture != null) candidates.Remove(AssetDatabase.GetAssetPath(texture));
                 }
             }
-
-            var roots = AssetDatabase.FindAssets("t:Material", new[] { "Assets" })
-                .Concat(AssetDatabase.FindAssets(filter, new[] { folder }))
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .Where(p => !string.IsNullOrEmpty(p) && !stale.Contains(p)).Distinct().ToArray();
-            foreach (var path in AssetDatabase.GetDependencies(roots, false)) used.Add(path);
-            var deleted = 0;
-            foreach (var path in stale.OrderBy(p => p, System.StringComparer.Ordinal))
-                if (!used.Contains(path) && AssetDatabase.DeleteAsset(path)) deleted++;
-            return deleted;
+            // マテリアル以外の .asset、アニメーション、シーンなどからの参照も数える。
+            var roots = AssetDatabase.GetAllAssetPaths().Where(p => !string.IsNullOrEmpty(p) &&
+                (p.StartsWith("Assets/") || p.StartsWith("Packages/")) &&
+                !candidates.Contains(p) && !AssetDatabase.IsValidFolder(p)).ToArray();
+            const int batchSize = 256;
+            for (int i = 0; i < roots.Length && candidates.Count > 0; i += batchSize)
+            {
+                var batch = roots.Skip(i).Take(batchSize).ToArray();
+                candidates.ExceptWith(AssetDatabase.GetDependencies(batch, false));
+            }
+            return candidates.OrderBy(p => p, System.StringComparer.Ordinal).ToArray();
         }
 
         private static void WriteShifted(Texture2D source, string path, float hue, float saturation, float brightness)

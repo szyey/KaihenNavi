@@ -56,6 +56,7 @@
   "feature.thumbnail.title": "Make a nice thumbnail",
   "feature.thumbnail.desc": "Take a clear shot with a field of view that avoids distorting the face",
   "feature.thumbnail.icon": "P",
+  "color.reviewBakes": "Found {0} images to review. No files were deleted. Check unsaved changes and references in scripts.",
   "color.safe": "Your original color settings (materials) are never changed. A copy is made automatically and only the copy is changed.",
   "color.where": "Which part do you want to recolor?",
   "color.noneInPart": "No color settings were found for this part. Choose another part, or reassign items from another part's list using the menu on the right.",

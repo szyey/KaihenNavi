@@ -7,7 +7,7 @@ namespace Jeni.KaihenNavi
 {
     /// <summary>
     /// アバターの元マテリアルを書き換えないための複製係。
-    /// 初めて変更するマテリアルを Assets/KaihenNavi/アバター名/Materials/ に複製し、
+    /// 初めて変更するマテリアルを Assets/KaihenNavi/Avatars/アバター名/Materials/ に複製し、
     /// アバター内でそのマテリアルを使っている場所をすべて複製に差し替える。
     /// </summary>
     internal static class MaterialCopier
@@ -19,7 +19,8 @@ namespace Jeni.KaihenNavi
         {
             if (avatar == null || original == null) return null;
             // ほかのアバター（別バージョンなど）用の複製は共有せず、このアバター用にもう一度複製する
-            if (WorkFolders.IsOwnedBy(original, avatar.gameObject)) return original;
+            if (WorkFolders.IsOwnedBy(original, avatar.gameObject) && !SharedMaterials(avatar).Contains(original))
+                return original;
 
             var folder = WorkFolders.Ensure(WorkFolders.Materials(avatar.gameObject));
             var copy = Object.Instantiate(original);
@@ -30,6 +31,20 @@ namespace Jeni.KaihenNavi
 
             Replace(avatar, original, copy, undoName);
             return copy;
+        }
+
+        /// <summary>複製直後は元の側を先に編集しても、他のアバターが参照する材質を直接変更しない。</summary>
+        internal static HashSet<Material> SharedMaterials(VRCAvatarDescriptor avatar)
+        {
+            var used = new HashSet<Material>();
+            foreach (var other in AvatarFinder.FindInOpenScenes())
+            {
+                if (other == avatar) continue;
+                foreach (var renderer in other.GetComponentsInChildren<Renderer>(true))
+                    foreach (var material in renderer.sharedMaterials)
+                        if (material != null) used.Add(material);
+            }
+            return used;
         }
 
         /// <summary>アバター内の original をすべて replacement に差し替える。</summary>
@@ -49,6 +64,7 @@ namespace Jeni.KaihenNavi
                 if (!changed) continue;
                 Undo.RecordObject(r, undoName);
                 r.sharedMaterials = mats;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(r);
             }
         }
 

@@ -42,7 +42,7 @@ namespace Jeni.KaihenNavi
 
         /// <summary>
         /// このアバターのファイルを置くフォルダ。自分用アバターならその Prefab があるフォルダ、
-        /// まだなら Assets/KaihenNavi/アバター名。
+        /// まだなら同名のアバターを区別するため、シーン上の個体ごとのフォルダ。
         /// </summary>
         public static string ForAvatar(GameObject avatar)
         {
@@ -53,7 +53,58 @@ namespace Jeni.KaihenNavi
                 if (MyAvatar.IsMinePath(path)) return Path.GetDirectoryName(path).Replace('\\', '/');
             }
 
-            return AvatarsRoot + "/" + Sanitize(avatar.name);
+            if (avatar == null) throw new System.ArgumentNullException(nameof(avatar));
+            var key = SessionKey(avatar);
+            var owner = OwnerLabel(avatar);
+            var cached = SessionState.GetString(key, "");
+            var cachedOwner = SessionState.GetString(key + ".owner", "");
+            if (cached.Length > 0 && (cachedOwner.Length == 0 || cachedOwner == owner)) return cached;
+
+            string folder = null;
+            if (owner.Length > 0 && AssetDatabase.IsValidFolder(AvatarsRoot))
+            {
+                // シーンを初めて保存したときに、未保存時からあるフォルダへ所有者の印を付ける。
+                var matches = AssetDatabase.FindAssets("l:" + owner, new[] { AvatarsRoot })
+                    .Select(AssetDatabase.GUIDToAssetPath)
+                    .Where(p => !string.IsNullOrEmpty(p) && AssetDatabase.IsValidFolder(p) &&
+                        Path.GetDirectoryName(p).Replace('\\', '/') == AvatarsRoot).Distinct().Take(2).ToList();
+                if (matches.Count == 1) folder = matches[0];
+            }
+            if (folder == null)
+            {
+                var suffix = owner.Length == 0 ? System.Guid.NewGuid().ToString("N") : owner.Substring(OwnerPrefix.Length);
+                folder = AvatarsRoot + "/" + Sanitize(avatar.name) + "_" + suffix;
+            }
+            SessionState.SetString(key, folder);
+            SessionState.SetString(key + ".owner", owner);
+            return folder;
+        }
+
+        private const string OwnerPrefix = "KaihenNaviOwner_";
+        private static string SessionKey(GameObject avatar) { return "KaihenNavi.Folder." + avatar.GetInstanceID(); }
+
+        private static string OwnerLabel(GameObject avatar)
+        {
+            if (string.IsNullOrEmpty(avatar.scene.path)) return "";
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(avatar);
+            return id.targetObjectId == 0 ? "" : OwnerPrefix + Hash128.Compute(id.ToString());
+        }
+
+        // 同名フォルダや既存アセットを自動で取り込んだり移動したりしない。
+        internal static void RememberOwner(GameObject avatar)
+        {
+            var key = SessionKey(avatar);
+            var folder = SessionState.GetString(key, "");
+            if (folder.Length == 0 || !AssetDatabase.IsValidFolder(folder)) return;
+            var owner = OwnerLabel(avatar);
+            var known = SessionState.GetString(key + ".owner", "");
+            if (owner.Length == 0 || (known.Length > 0 && known != owner)) return;
+            var asset = AssetDatabase.LoadAssetAtPath<Object>(folder);
+            if (asset == null) return;
+            var labels = AssetDatabase.GetLabels(asset);
+            if (labels.Any(l => l.StartsWith(OwnerPrefix, System.StringComparison.Ordinal))) return;
+            AssetDatabase.SetLabels(asset, labels.Concat(new[] { owner }).ToArray());
+            SessionState.SetString(key + ".owner", owner);
         }
 
         /// <summary>改変アバター用のフォルダを、決まった形で新しく作る。同じ名前があれば番号を付ける。</summary>

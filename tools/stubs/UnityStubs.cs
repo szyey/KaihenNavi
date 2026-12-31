@@ -26,7 +26,9 @@ namespace UnityEngine
     {
         public string name;
         public HideFlags hideFlags;
-        public int GetInstanceID() { return 0; }
+        private static int _nextId;
+        private readonly int _instanceId = ++_nextId;
+        public int GetInstanceID() { return _instanceId; }
         public static Func<Object, Object> InstantiateForTests;
         public static T Instantiate<T>(T original) where T : Object
         { return InstantiateForTests == null ? original : (T)InstantiateForTests(original); }
@@ -188,7 +190,12 @@ namespace UnityEngine
         public Vector3 MultiplyVector(Vector3 v) { return v; }
     }
     public enum FilterMode { Point, Bilinear, Trilinear }
-    public struct Hash128 { }
+    public struct Hash128
+    {
+        private string value;
+        public static Hash128 Compute(string text) { return new Hash128 { value = text.GetHashCode().ToString("x8") }; }
+        public override string ToString() { return value; }
+    }
     public class Texture : Object { public TextureWrapMode wrapMode; public int width; public int height; public FilterMode filterMode; public Hash128 imageContentsHash; }
     public enum TextureFormat { RGBA32, RGB24, RGBAFloat }
     public enum TextureWrapMode { Repeat, Clamp }
@@ -490,13 +497,15 @@ namespace UnityEngine.SceneManagement
         public int handle;
         public string path;
         public bool IsValid() { return validForTests; }
-        public UnityEngine.GameObject[] GetRootGameObjects() { return null; }
+        public UnityEngine.GameObject[] rootsForTests;
+        public UnityEngine.GameObject[] GetRootGameObjects() { return rootsForTests; }
     }
 
     public static class SceneManager
     {
         public static int sceneCount;
-        public static Scene GetSceneAt(int i) { return default(Scene); }
+        public static Scene sceneForTests;
+        public static Scene GetSceneAt(int i) { return sceneForTests; }
     }
 }
 
@@ -813,9 +822,12 @@ namespace UnityEditor
 
     public static class SessionState
     {
-        public static string GetString(string key, string fallback) { return fallback; }
-        public static void SetString(string key, string value) { }
-        public static void EraseString(string key) { }
+        public static readonly System.Collections.Generic.Dictionary<string, string> ValuesForTests =
+            new System.Collections.Generic.Dictionary<string, string>();
+        public static string GetString(string key, string fallback)
+        { return ValuesForTests.ContainsKey(key) ? ValuesForTests[key] : fallback; }
+        public static void SetString(string key, string value) { ValuesForTests[key] = value; }
+        public static void EraseString(string key) { ValuesForTests.Remove(key); }
     }
 
     public struct EditorCurveBinding
@@ -831,6 +843,11 @@ namespace UnityEditor
 
     public static class AssetDatabase
     {
+        public static readonly System.Collections.Generic.Dictionary<Object, string[]> LabelsForTests =
+            new System.Collections.Generic.Dictionary<Object, string[]>();
+        public static string[] GetLabels(Object obj)
+        { return LabelsForTests.ContainsKey(obj) ? LabelsForTests[obj] : new string[0]; }
+        public static void SetLabels(Object obj, string[] labels) { LabelsForTests[obj] = labels; }
         public static void ImportPackage(string path, bool interactive) { }
         public static void Refresh() { }
         public static Func<Object, string> PathForTests;
@@ -1107,6 +1124,7 @@ namespace UnityEditor
     {
         public static Func<Object, string> IdForTests;
         private string _id;
+        public ulong targetObjectId { get { return _id == null ? 0UL : 1UL; } }
         public static GlobalObjectId GetGlobalObjectIdSlow(Object o)
         { return new GlobalObjectId { _id = IdForTests == null ? null : IdForTests(o) }; }
         public override string ToString() { return _id ?? "UnityEditor.GlobalObjectId"; }
