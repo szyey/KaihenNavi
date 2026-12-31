@@ -243,7 +243,11 @@ namespace UnityEngine
     public static class Graphics { public static void Blit(Texture source, RenderTexture dest) { } }
     public class RuntimeAnimatorController : Object { }
     public class Motion : Object { }
-    public class AnimationClip : Motion { public void ClearCurves() { } }
+    public class AnimationClip : Motion
+    {
+        public int CurveCountForTests;
+        public void ClearCurves() { CurveCountForTests = 0; }
+    }
     public class AnimationCurve
     {
         public static AnimationCurve Linear(float timeStart, float valueStart, float timeEnd, float valueEnd) { return new AnimationCurve(); }
@@ -825,7 +829,7 @@ namespace UnityEditor
 
     public static class AnimationUtility
     {
-        public static void SetEditorCurve(AnimationClip clip, EditorCurveBinding binding, AnimationCurve curve) { }
+        public static void SetEditorCurve(AnimationClip clip, EditorCurveBinding binding, AnimationCurve curve) { clip.CurveCountForTests++; }
         public static string CalculateTransformPath(Transform targetTransform, Transform root) { return ""; }
     }
 
@@ -867,14 +871,17 @@ namespace UnityEditor
         public static string GetAssetPath(Object o) { return PathForTests == null ? null : PathForTests(o); }
         public static bool IsValidFolder(string p) { return FolderForTests == null ? true : FolderForTests(p); }
         public static string CreateFolder(string parent, string name) { return null; }
-        public static string GenerateUniqueAssetPath(string p) { return p; }
+        public static Func<string, string> UniquePathForTests;
+        public static Action<Object, Object> AddObjectForTests;
+        public static Action<Object> SaveForTests;
+        public static string GenerateUniqueAssetPath(string p) { return UniquePathForTests == null ? p : UniquePathForTests(p); }
         public static void CreateAsset(Object o, string path) { if (CreateForTests != null) CreateForTests(o, path); }
-        public static void AddObjectToAsset(Object o, Object asset) { }
+        public static void AddObjectToAsset(Object o, Object asset) { if (AddObjectForTests != null) AddObjectForTests(o, asset); }
         public static bool DeleteAsset(string path) { if (DeleteForTests != null) DeleteForTests(path); return true; }
-        public static void SaveAssets() { }
+        public static void SaveAssets() { if (SaveForTests != null) SaveForTests(null); }
         public static void StartAssetEditing() { }
         public static void StopAssetEditing() { }
-        public static void SaveAssetIfDirty(Object o) { }
+        public static void SaveAssetIfDirty(Object o) { if (SaveForTests != null) SaveForTests(o); }
         public static bool CopyAsset(string a, string b) { return true; }
         public static void ImportAsset(string path) { if (ImportForTests != null) ImportForTests(path); }
         public static void ImportAsset(string path, ImportAssetOptions options) { ImportAsset(path); }
@@ -1023,7 +1030,8 @@ namespace UnityEditor
         public static void DisplayProgressBar(string title, string info, float progress) { if (ProgressForTests != null) ProgressForTests(progress); }
         public static void ClearProgressBar() { if (ClearProgressForTests != null) ClearProgressForTests(); }
         public static void SetDirty(Object o) { }
-        public static bool IsDirty(Object target) { return false; }
+        public static Func<Object, bool> DirtyForTests;
+        public static bool IsDirty(Object target) { return DirtyForTests != null && DirtyForTests(target); }
         public static Action<Object, Object> CopyForTests;
         public static void CopySerialized(Object src, Object dst) { if (CopyForTests != null) CopyForTests(src, dst); }
         public static bool DisplayDialog(string t, string m, string ok) { return true; }
@@ -1120,7 +1128,15 @@ namespace UnityEditor.Animations
     public class AnimatorController : RuntimeAnimatorController
     {
         public AnimatorControllerLayer[] layers;
-        public static AnimatorController CreateAnimatorControllerAtPath(string path) { return new AnimatorController(); }
+        public static AnimatorController CreateAnimatorControllerAtPath(string path)
+        {
+            var controller = new AnimatorController
+            {
+                layers = new[] { new AnimatorControllerLayer { stateMachine = new AnimatorStateMachine() } }
+            };
+            AssetDatabase.CreateAsset(controller, path);
+            return controller;
+        }
         public void AddParameter(string name, AnimatorControllerParameterType type) { }
     }
 
@@ -1131,7 +1147,8 @@ namespace UnityEditor.Animations
 
     public class AnimatorStateMachine : Object
     {
-        public AnimatorState AddState(string name) { return new AnimatorState(); }
+        public AnimatorState StateForTests;
+        public AnimatorState AddState(string name) { return StateForTests = new AnimatorState { name = name }; }
     }
 
     public class AnimatorState : Object

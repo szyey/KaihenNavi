@@ -1,6 +1,6 @@
 #if KAIHENNAVI_MA
 using System.Collections.Generic;
-using System.Linq;
+using System.IO;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -11,9 +11,9 @@ using nadena.dev.modular_avatar.core;
 namespace Jeni.KaihenNavi
 {
     /// <summary>
-    /// 明るさスライダー（ラジアルパペット）の中身。まだ画面は無く、Modular Avatar の部品と、
+    /// 明るさスライダー（ラジアルパペット）用の Modular Avatar の部品と、
     /// lilToon の _LightMinLimit を 0 → 1 に動かす AnimatorController を作るところまでを受け持つ。
-    /// コントローラーはアバターのフォルダに生成し、消しても元の見た目には影響しない。
+    /// Undo や複製先が前のコントローラーを参照し続けられるよう、作り直すときも別のファイルを作る。
     /// </summary>
     internal static class LightMenu
     {
@@ -23,12 +23,54 @@ namespace Jeni.KaihenNavi
 
         private const string LilToonMarker = "_lilToonVersion";
 
-        /// <summary>アバター直下にあるメニュー用オブジェクト（無ければ null）。</summary>
+        private const string ControllerName = "KaihenNavi_Light";
+
+        /// <summary>同名の子が複数あるときや、生成時の構成と違うときは、更新も削除もしない。</summary>
+        internal static bool TryFind(VRCAvatarDescriptor avatar, out GameObject menu)
+        {
+            menu = null;
+            if (avatar == null) return false;
+            GameObject candidate = null;
+            foreach (Transform child in avatar.transform)
+            {
+                if (child.name != ObjectName) continue;
+                if (candidate != null || !IsGeneratedMenu(child.gameObject)) return false;
+                candidate = child.gameObject;
+            }
+            menu = candidate;
+            return true;
+        }
+
         internal static GameObject Find(VRCAvatarDescriptor avatar)
         {
-            if (avatar == null) return null;
-            var t = avatar.transform.Find(ObjectName);
-            return t == null ? null : t.gameObject;
+            return TryFind(avatar, out var menu) ? menu : null;
+        }
+
+        private static bool IsGeneratedMenu(GameObject go)
+        {
+            // Transform と MA の 4 部品だけ。利用者の付けた子・別の部品・追加のパラメータを巻き込まない。
+            if (go.transform.childCount != 0 || go.GetComponents<Component>().Length != 5 ||
+                go.GetComponent<ModularAvatarMenuInstaller>() == null) return false;
+            var item = go.GetComponent<ModularAvatarMenuItem>();
+            var parameters = go.GetComponent<ModularAvatarParameters>();
+            var merge = go.GetComponent<ModularAvatarMergeAnimator>();
+            if (item == null || item.Control == null ||
+                item.Control.type != VRCExpressionsMenu.Control.ControlType.RadialPuppet ||
+                item.Control.subParameters == null || item.Control.subParameters.Length != 1 ||
+                item.Control.subParameters[0]?.name != Parameter) return false;
+            if (parameters == null || parameters.parameters == null || parameters.parameters.Count != 1 ||
+                parameters.parameters[0].nameOrPrefix != Parameter ||
+                parameters.parameters[0].syncType != ParameterSyncType.Float) return false;
+            if (merge == null || merge.layerType != VRCAvatarDescriptor.AnimLayerType.FX ||
+                merge.pathMode != MergeAnimatorPathMode.Absolute || !(merge.animator is AnimatorController)) return false;
+
+            // 従来の固定名と、GenerateUniqueAssetPath が付ける通し番号の両方を認識する。
+            var path = AssetDatabase.GetAssetPath(merge.animator);
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".controller", System.StringComparison.Ordinal) ||
+                Path.GetFileName(Path.GetDirectoryName(path)) != "Animations") return false;
+            var name = Path.GetFileNameWithoutExtension(path);
+            return name == ControllerName || (name.StartsWith(ControllerName + " ", System.StringComparison.Ordinal) &&
+                int.TryParse(name.Substring(ControllerName.Length + 1), out var number) && number > 0);
         }
 
         /// <summary>lilToon のマテリアルを使っているレンダラーの数（パーティクルは除く）。</summary>
@@ -49,45 +91,48 @@ namespace Jeni.KaihenNavi
         /// 明るさを動かすコントローラーを作り直す。対象のレンダラーごとに、
         /// _LightMinLimit を 0 秒で 0、1 秒で 1 にするカーブを 1 本のクリップに入れる。
         /// </summary>
-        internal static AnimatorController BuildController(VRCAvatarDescriptor avatar, string undoName)
+        private static AnimatorController BuildController(VRCAvatarDescriptor avatar)
         {
             var folder = WorkFolders.Ensure(WorkFolders.ForAvatar(avatar.gameObject) + "/Animations");
-            var path = folder + "/KaihenNavi_Light.controller";
+            var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/" + ControllerName + ".controller");
+            // 未取り込みのファイルや、取り残された .meta も上書きしない。
+            if (!AssetDatabase.IsValidFolder(folder) || string.IsNullOrEmpty(path) ||
+                File.Exists(path) || File.Exists(path + ".meta") || Directory.Exists(path) ||
+                AssetDatabase.LoadAssetAtPath<Object>(path) != null)
+                throw new IOException(L10n.Tr("light.slider.failed"));
 
-            // 作り直すときはファイルを消さず、クリップの中身だけを入れ替える。
-            // ファイルを消すと GUID が変わり、作り直しを Ctrl+Z したときに Merge Animator の参照が Missing になる。
-            var existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(path);
-            var existingClip = existing == null ? null :
-                AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().FirstOrDefault();
-            if (existing != null && existingClip != null)
+            var clip = new AnimationClip { name = ControllerName };
+            try
             {
-                Undo.RegisterCompleteObjectUndo(existingClip, undoName);
-                existingClip.ClearCurves();
-                FillCurves(avatar, existingClip);
-                EditorUtility.SetDirty(existingClip);
-                AssetDatabase.SaveAssets();
-                return existing;
+                FillCurves(avatar, clip);
+                var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
+                if (controller == null || AssetDatabase.GetAssetPath(controller) != path)
+                    throw new IOException(L10n.Tr("light.slider.failed"));
+                AssetDatabase.AddObjectToAsset(clip, controller);
+                if (AssetDatabase.GetAssetPath(clip) != path)
+                    throw new IOException(L10n.Tr("light.slider.failed"));
+                controller.AddParameter(Parameter, AnimatorControllerParameterType.Float);
+
+                var state = controller.layers[0].stateMachine.AddState("Light");
+                state.motion = clip;
+                state.timeParameterActive = true;
+                state.timeParameter = Parameter;
+                state.writeDefaultValues = false;
+
+                EditorUtility.SetDirty(clip);
+                EditorUtility.SetDirty(state);
+                EditorUtility.SetDirty(controller);
+                AssetDatabase.SaveAssetIfDirty(controller);
+                if (EditorUtility.IsDirty(controller) || AssetDatabase.LoadAssetAtPath<AnimatorController>(path) != controller ||
+                    AssetDatabase.GetAssetPath(clip) != path)
+                    throw new IOException(L10n.Tr("light.slider.failed"));
+                return controller;
             }
-
-            // 中身の欠けた生成物（このツールが作るファイル）だけは消して作り直す
-            if (AssetDatabase.LoadAssetAtPath<Object>(path) != null) AssetDatabase.DeleteAsset(path);
-
-            var clip = new AnimationClip { name = "KaihenNavi_Light" };
-            FillCurves(avatar, clip);
-
-            var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
-            AssetDatabase.AddObjectToAsset(clip, controller);
-            controller.AddParameter(Parameter, AnimatorControllerParameterType.Float);
-
-            var state = controller.layers[0].stateMachine.AddState("Light");
-            state.motion = clip;
-            state.timeParameterActive = true;
-            state.timeParameter = Parameter;
-            state.writeDefaultValues = false;
-
-            EditorUtility.SetDirty(controller);
-            AssetDatabase.SaveAssets();
-            return controller;
+            finally
+            {
+                // 登録前の一時クリップだけを片付ける。登録済みのファイルは削除しない。
+                if (clip != null && string.IsNullOrEmpty(AssetDatabase.GetAssetPath(clip))) Object.DestroyImmediate(clip);
+            }
         }
 
         /// <summary>
@@ -116,21 +161,37 @@ namespace Jeni.KaihenNavi
         internal static void Create(FeatureContext ctx, string label, float defaultValue, string undoName)
         {
             var avatar = ctx.Avatar;
-            var controller = BuildController(avatar, undoName);
-
-            var go = Find(avatar);
-            if (go == null)
+            if (!TryFind(avatar, out var existing))
+                throw new System.InvalidOperationException(L10n.Tr("light.slider.conflict"));
+            var controller = BuildController(avatar);
+            // アセットの保存中にもエディタのコールバックが走り得るので、更新直前にもう一度調べる。
+            if (!TryFind(avatar, out var go) || go != existing)
+                throw new System.InvalidOperationException(L10n.Tr("light.slider.conflict"));
+            if (go != null)
             {
-                go = new GameObject(ObjectName);
-                Undo.RegisterCreatedObjectUndo(go, undoName);
-                go.transform.SetParent(avatar.transform, false);
-                ctx.NoteCreated(go);
+                // 作り直しで変更するのは初期値と参照先だけ。ラベルやメニューの設定を作り直さない。
+                var settings = go.GetComponent<ModularAvatarParameters>();
+                var animator = go.GetComponent<ModularAvatarMergeAnimator>();
+                Undo.RecordObject(settings, undoName);
+                Undo.RecordObject(animator, undoName);
+                var config = settings.parameters[0];
+                config.defaultValue = Mathf.Clamp01(defaultValue);
+                settings.parameters[0] = config;
+                animator.animator = controller;
+                MarkChanged(settings);
+                MarkChanged(animator);
+                return;
             }
 
-            var installer = AddOrRecord<ModularAvatarMenuInstaller>(go, undoName);
-            var item = AddOrRecord<ModularAvatarMenuItem>(go, undoName);
-            var parameters = AddOrRecord<ModularAvatarParameters>(go, undoName);
-            var merge = AddOrRecord<ModularAvatarMergeAnimator>(go, undoName);
+            go = new GameObject(ObjectName);
+            Undo.RegisterCreatedObjectUndo(go, undoName);
+            go.transform.SetParent(avatar.transform, false);
+            ctx.NoteCreated(go);
+
+            var installer = Undo.AddComponent<ModularAvatarMenuInstaller>(go);
+            var item = Undo.AddComponent<ModularAvatarMenuItem>(go);
+            var parameters = Undo.AddComponent<ModularAvatarParameters>(go);
+            var merge = Undo.AddComponent<ModularAvatarMergeAnimator>(go);
 
             item.Control = new VRCExpressionsMenu.Control
             {
@@ -177,15 +238,6 @@ namespace Jeni.KaihenNavi
         }
 
         // ---------------------------------------------------------------- 部品
-
-        /// <summary>コンポーネントを取り出す（無ければ足す）。前からあったものは Undo で記録してから返す。</summary>
-        private static T AddOrRecord<T>(GameObject go, string undoName) where T : Component
-        {
-            var component = go.GetComponent<T>();
-            if (component == null) return Undo.AddComponent<T>(go);
-            Undo.RecordObject(component, undoName);
-            return component;
-        }
 
         private static bool HasLilToon(Renderer renderer)
         {

@@ -582,6 +582,8 @@
   "light.anchor.done": "明るさの基準をそろえました。",
   "undo.lightAnchor": "かいへんナビ: 明るさの基準をそろえる",
   "light.slider.title": "ゲームの中で明るさを変えられるようにする",
+  "light.slider.conflict": "同名の「KaihenNavi_LightMenu」が複数あるか、構成が違うため変更できません。アバター直下の同名オブジェクトとその設定を確認してください。",
+  "light.slider.failed": "明るさスライダーを作成できませんでした。保存先とコンソールの内容を確認してください。",
   "light.slider.intro": "アバターのメニューに「明るさ」のスライダーを付けます。暗いワールドでも、自分で明るさを上げられます。",
   "light.slider.add": "メニューにスライダーを付ける",
   "light.slider.active": "メニューの「明るさ」で変えられます（{0} 個の部品が対象）。",

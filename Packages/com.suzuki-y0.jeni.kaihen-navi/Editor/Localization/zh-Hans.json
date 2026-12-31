@@ -582,6 +582,8 @@
   "light.anchor.done": "已统一亮度基准。",
   "undo.lightAnchor": "KaihenNavi: 统一亮度基准",
   "light.slider.title": "在游戏中调整亮度",
+  "light.slider.conflict": "存在多个名为 KaihenNavi_LightMenu 的对象，或其配置已更改，因此无法进行修改。请检查虚拟形象根节点下的同名对象及其设置。",
+  "light.slider.failed": "无法创建亮度滑块。请检查保存位置和控制台信息。",
   "light.slider.intro": "在模型菜单中添加「亮度」滑块，在较暗的世界里也能自己调亮。",
   "light.slider.add": "添加到菜单",
   "light.slider.active": "可在菜单的「亮度」中调整（{0} 个部件）。",

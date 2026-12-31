@@ -169,7 +169,9 @@ namespace Jeni.KaihenNavi
 #if KAIHENNAVI_MA
             // ゲームの中で明るさを変えるスライダー
             root.Add(Ui.Heading(L10n.Tr("light.slider.title")));
-            if (LightMenu.Find(ctx.Avatar) == null)
+            if (!LightMenu.TryFind(ctx.Avatar, out var sliderMenu))
+                root.Add(Ui.Notice(L10n.Tr("light.slider.conflict"), "warn"));
+            else if (sliderMenu == null)
             {
                 root.Add(Ui.Notice(L10n.Tr("light.slider.intro"), "info"));
                 root.Add(Ui.Button(L10n.Tr("light.slider.add"), () => AddSlider(ctx, lil)));
@@ -220,8 +222,20 @@ namespace Jeni.KaihenNavi
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName(undoName);
-            LightMenu.Create(ctx, L10n.Tr("light.slider.menuLabel"), value, undoName);
-            ctx.CompleteEdit(group);
+            try
+            {
+                LightMenu.Create(ctx, L10n.Tr("light.slider.menuLabel"), value, undoName);
+                ctx.CompleteEdit(group);
+            }
+            catch (System.Exception e)
+            {
+                Undo.RevertAllDownToGroup(group);
+                ctx.CancelEdit();
+                Debug.LogException(e);
+                ctx.Tell(L10n.Tr("light.slider.failed"));
+                ctx.Rebuild();
+                return;
+            }
             ctx.Tell(L10n.Tr("light.slider.added"));
             ctx.Rebuild();
         }
@@ -229,6 +243,12 @@ namespace Jeni.KaihenNavi
         /// <summary>ゲームの中で明るさを変えるスライダーをメニューから外す。</summary>
         private void RemoveSlider(FeatureContext ctx)
         {
+            if (LightMenu.Find(ctx.Avatar) == null)
+            {
+                ctx.Tell(L10n.Tr("light.slider.conflict"));
+                ctx.Rebuild();
+                return;
+            }
             var undoName = L10n.Tr("undo.lightSlider");
             ctx.BeginEdit();
             UndoHelper.Separate();
