@@ -184,11 +184,15 @@ namespace Jeni.KaihenNavi
         {
             var saved = MeshEntry(avatar, state, r);
             var materials = saved == null ? r.sharedMaterials.ToArray() : SavedOriginals(avatar, saved, r);
+            if (materials == null) return Array.Empty<Material>();
             if (state != null)
                 foreach (var entry in state.data.entries)
                     foreach (var a in entry.assignments.Where(a => InnerColorState.RendererFor(avatar, a) == r))
-                        if (a.slot < materials.Length && AssetDatabase.GetAssetPath(materials[a.slot]) == entry.materialPath)
-                            materials[a.slot] = a.original.Load<Material>();
+                        if (a.slot >= 0 && a.slot < materials.Length && AssetDatabase.GetAssetPath(materials[a.slot]) == entry.materialPath)
+                        {
+                            var original = a.original?.Load<Material>();
+                            if (original != null) materials[a.slot] = original;
+                        }
             return materials;
         }
 
@@ -199,7 +203,8 @@ namespace Jeni.KaihenNavi
         /// </summary>
         private static Material[] SavedOriginals(VRCAvatarDescriptor avatar, InnerColorState.MeshEntry entry, Renderer r)
         {
-            var recorded = entry.originalMaterials.Select(m => m.Load<Material>()).ToArray();
+            var recorded = InnerColorState.AssetRef.LoadMaterials(entry.originalMaterials);
+            if (recorded == null) return null;
             var current = r.sharedMaterials;
             // 今の枠は「元の面の枠 → 内側用の枠 → 重ねて描く枠」の順。内側用の枠を目印に対応させる。
             var inner = Array.FindIndex(current, m => m != null && AssetDatabase.GetAssetPath(m) == entry.materialPath);
@@ -267,7 +272,7 @@ namespace Jeni.KaihenNavi
             foreach (var r in HairRenderers(avatar, state).Where(r => !_excluded.Contains(r) && Visible(r)))
             {
                 var entry = MeshEntry(avatar, state, r);
-                var original = entry == null ? r.sharedMesh : entry.originalMesh.Load<Mesh>();
+                var original = entry == null ? r.sharedMesh : entry.originalMesh?.Load<Mesh>();
                 if (original == null) throw new InvalidOperationException(L10n.Tr("innerColor.missingMesh", r.name));
                 var materials = OriginalMaterials(avatar, state, r);
                 var slots = HairSlots(avatar, r, materials);
@@ -527,20 +532,27 @@ namespace Jeni.KaihenNavi
 
         private static void RestoreAll(VRCAvatarDescriptor avatar, InnerColorState state, string undoName)
         {
+            // 後ろの髪で元アセットの欠損が見つかっても、先頭の髪だけを先に戻さない。
+            var pending = new List<Action>();
             foreach (var entry in state.data.meshes)
             {
                 var renderer = InnerColorState.RendererFor(avatar, entry.assignment) as SkinnedMeshRenderer;
                 if (renderer == null || AssetDatabase.GetAssetPath(renderer.sharedMesh) != entry.meshPath) continue;
-                var original = entry.originalMesh.Load<Mesh>();
+                var original = entry.originalMesh?.Load<Mesh>();
                 if (original == null) throw new InvalidOperationException(L10n.Tr("innerColor.missingMesh", renderer.name));
                 // 色変え・明るさの複製に替わった枠は、その複製のまま戻す（色変えを消さない）。
                 var materials = SavedOriginals(avatar, entry, renderer);
-                Undo.RecordObject(renderer, undoName);
-                renderer.sharedMesh = original;
-                renderer.sharedMaterials = materials;
-                PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
-                EditorUtility.SetDirty(renderer);
+                if (materials == null) throw new InvalidOperationException(L10n.Tr("innerColor.missingSource", renderer.name));
+                pending.Add(() =>
+                {
+                    Undo.RecordObject(renderer, undoName);
+                    renderer.sharedMesh = original;
+                    renderer.sharedMaterials = materials;
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+                    EditorUtility.SetDirty(renderer);
+                });
             }
+            foreach (var restore in pending) restore();
             foreach (var entry in state.data.entries) RestoreSecond(avatar, entry, undoName);
         }
 
@@ -562,8 +574,9 @@ namespace Jeni.KaihenNavi
             foreach (var assignment in entry.assignments)
             {
                 var renderer = InnerColorState.RendererFor(avatar, assignment);
-                var original = assignment.original.Load<Material>();
-                if (renderer == null || original == null) continue;
+                if (renderer == null || assignment.slot < 0) continue;
+                var original = assignment.original?.Load<Material>();
+                if (original == null) continue;
                 var mats = renderer.sharedMaterials;
                 if (assignment.slot >= mats.Length || mats[assignment.slot] != material) continue;
                 Undo.RecordObject(renderer, undoName);

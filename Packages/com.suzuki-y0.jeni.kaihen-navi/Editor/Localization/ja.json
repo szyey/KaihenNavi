@@ -573,6 +573,7 @@
   "innerColor.brightness": "色の明るさ",
   "innerColor.brightnessHint": "100が元の明るさです。暗い髪で色が見えにくいときは上げてください（lilToon）。",
   "innerColor.materialHint": "髪1つにつきマテリアルの数が1つ増えます。VRChat のパフォーマンス表示に影響します。",
+  "innerColor.missingSource": "{0} の元のメッシュまたはマテリアルが見つかりません。元ファイルと .meta を確認してください。",
   "innerColor.missingMesh": "{0} の元の髪の形が見つかりませんでした。元のモデルが残っているか確認してください。",
   "innerColor.slotMismatch": "{0} は髪の面とマテリアルの数が合わないため、反映できません。",
   "light.anchor.title": "体と服の明るさをそろえる",

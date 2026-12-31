@@ -573,6 +573,7 @@
   "innerColor.brightness": "Color brightness",
   "innerColor.brightnessHint": "100 keeps the original brightness. Increase it if the color is hard to see on dark hair (lilToon).",
   "innerColor.materialHint": "Adds one material per hair mesh. This affects the VRChat performance rating.",
+  "innerColor.missingSource": "The original mesh or material for {0} is missing. Check the source file and its .meta file.",
   "innerColor.missingMesh": "The original mesh for {0} could not be found. Check that the original model is still available.",
   "innerColor.slotMismatch": "Cannot apply to {0} because its mesh sections and material slots do not match.",
   "light.anchor.title": "Match lighting between body and outfits",

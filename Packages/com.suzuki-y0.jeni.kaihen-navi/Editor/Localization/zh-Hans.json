@@ -573,6 +573,7 @@
   "innerColor.brightness": "颜色亮度",
   "innerColor.brightnessHint": "100 为原始亮度。深色头发上颜色不明显时，请提高此值（仅限 lilToon）。",
   "innerColor.materialHint": "每个头发网格会增加一个材质，影响 VRChat 的性能评级。",
+  "innerColor.missingSource": "找不到 {0} 的原始网格或材质。请检查源文件及其 .meta 文件。",
   "innerColor.missingMesh": "找不到 {0} 的原始头发网格。请确认原始模型仍然存在。",
   "innerColor.slotMismatch": "{0} 的网格分区和材质槽数量不一致，无法应用。",
   "light.anchor.title": "统一身体和服装的亮度",

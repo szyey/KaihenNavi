@@ -114,13 +114,16 @@ namespace Jeni.KaihenNavi
 
             private static bool Same(InnerColorState.AssetRef a, InnerColorState.AssetRef b)
             {
-                return a == null || b == null ? a == b : a.path == b.path && a.localId == b.localId;
+                if (a == null || b == null) return a == b;
+                return a.localId == b.localId && a.unavailable == b.unavailable &&
+                    (string.IsNullOrEmpty(a.guid) && string.IsNullOrEmpty(b.guid) ? a.path == b.path : a.guid == b.guid);
             }
         }
         [Serializable]
         private sealed class MaterialState
         {
             public string path;
+            public InnerColorState.AssetRef target;
             public InnerColorState.SecondState second;
         }
         [Serializable]
@@ -145,7 +148,8 @@ namespace Jeni.KaihenNavi
                 {
                     var material = AssetDatabase.LoadAssetAtPath<Material>(path);
                     if (WorkFolders.IsOwnedBy(material, avatar.gameObject))
-                        result.materials.Add(new MaterialState { path = path, second = InnerColorState.SecondState.Capture(material) });
+                        result.materials.Add(new MaterialState { path = path, target = InnerColorState.AssetRef.Of(material),
+                            second = InnerColorState.SecondState.Capture(material) });
                 }
                 return result;
             }
@@ -164,6 +168,28 @@ namespace Jeni.KaihenNavi
                 previous.renderers.RemoveAll(r => unchanged.Contains(r.renderer));
             }
 
+            // 今回の取り込みで戻る参照だけはインポート後に確かめる。割り当てや削除は全件の確認後に行う。
+            internal bool SourcesAvailable(HashSet<string> importing = null)
+            {
+                foreach (var saved in renderers)
+                {
+                    if (saved.renderer == null) continue;
+                    if ((saved.renderer is SkinnedMeshRenderer && !Available<Mesh>(saved.mesh, importing)) ||
+                        saved.materials == null || saved.materials.Any(m => !Available<Material>(m, importing)))
+                    {
+                        Debug.LogWarning(L10n.Tr("innerColor.missingSource", saved.renderer.name));
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private static bool Available<T>(InnerColorState.AssetRef source, HashSet<string> importing) where T : UnityEngine.Object
+            {
+                return source != null && (source.Empty || (importing != null && importing.Contains(source.path)) ||
+                    source.Load<T>() != null);
+            }
+
             internal void Apply(VRCAvatarDescriptor avatar, HashSet<string> remove)
             {
                 foreach (var saved in renderers)
@@ -177,8 +203,9 @@ namespace Jeni.KaihenNavi
                 }
                 foreach (var saved in materials)
                 {
-                    var material = AssetDatabase.LoadAssetAtPath<Material>(saved.path);
-                    if (remove.Contains(saved.path) || !WorkFolders.IsOwnedBy(material, avatar.gameObject)) continue;
+                    var material = saved.target == null ? AssetDatabase.LoadAssetAtPath<Material>(saved.path) :
+                        saved.target.Load<Material>();
+                    if (!WorkFolders.IsOwnedBy(material, avatar.gameObject) || remove.Contains(AssetDatabase.GetAssetPath(material))) continue;
                     saved.second.Apply(material);
                     AssetDatabase.SaveAssetIfDirty(material);
                 }
@@ -330,6 +357,7 @@ namespace Jeni.KaihenNavi
                 if (file.Exists) restore.Add(file);
                 else remove.Add(file.path);
             }
+            if (!snapshot.SourcesAvailable(new HashSet<string>(imports.Select(f => f.path)))) return;
             // 依存先と .meta を全て置いてからインポートする。
             foreach (var file in restore) file.Write(source[file.path]);
             foreach (var file in imports)
@@ -339,6 +367,7 @@ namespace Jeni.KaihenNavi
                     (!string.IsNullOrEmpty(file.guid) && AssetDatabase.AssetPathToGUID(file.path) != file.guid))
                     throw new IOException(L10n.Tr("innerColor.fileConflict", file.path));
             }
+            if (imports.Count > 0 && !snapshot.SourcesAvailable()) return;
             snapshot.Apply(avatar, remove);
             MyAvatar.Save(avatar, false);
             // やり直しで自分用 Prefab に戻った範囲外のマテリアルの変更が、消すはずの内側用 .mat を参照したままにしないよう、

@@ -142,7 +142,7 @@ namespace Jeni.KaihenNavi
                 return assets.Keys.Where(File.Exists).ToArray();
             };
             AssetDatabase.GuidForTests = path => path != null && guids.ContainsKey(path) ? guids[path] : "";
-            AssetDatabase.PathFromGuidForTests = guid => guids.First(p => p.Value == guid).Key;
+            AssetDatabase.PathFromGuidForTests = guid => guids.FirstOrDefault(p => p.Value == guid).Key ?? "";
             AssetDatabase.FolderForTests = Directory.Exists;
             EditorUtility.PersistentForTests = asset => paths.ContainsKey(asset);
             AssetDatabase.FindForTests = (filter, folders) =>
@@ -194,11 +194,155 @@ namespace Jeni.KaihenNavi
             var originalDirectory = Directory.GetCurrentDirectory();
             var temp = Path.Combine(Path.GetTempPath(), "kn-inner-assets-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp); Directory.SetCurrentDirectory(temp);
-            try { Setup(); RunChecks(); CheckFileConflicts(); }
+            try { Setup(); RunChecks(); CheckFileConflicts(); CheckSourceIdentity(); }
             finally { Directory.SetCurrentDirectory(originalDirectory); Directory.Delete(temp, true); }
             Console.WriteLine("InnerColor asset tests passed (" + checks + " checks).");
         }
         // Undo の後で別の人やエディタが置いたファイルを、やり直しで巻き戻さない。
+        private static void CheckSourceIdentity()
+        {
+            var go = new GameObject("SourceIdentity") { scene = new UnityEngine.SceneManagement.Scene { validForTests = true, isLoaded = true } };
+            var avatar = go.AddComponent<VRCAvatarDescriptor>();
+            var hair = go.AddComponent<SkinnedMeshRenderer>();
+            var folder = WorkFolders.ForAvatar(go);
+            var material = new Material(new Shader()) { name = "Hair" };
+            var original = new Mesh { name = "Source", subMeshCount = 1 };
+            const string materialPath = "Assets/External/TestSource.mat";
+            const string meshPath = "Assets/External/TestSource.asset";
+            const string movedMaterial = "Assets/Moved/TestSource.mat";
+            const string movedMesh = "Assets/Moved/TestSource.asset";
+            Add(material, materialPath); Add(original, meshPath);
+            var origin = InnerColorState.AssetRef.Of(material);
+            var originalKey = origin.Key;
+            var meshRef = InnerColorState.AssetRef.Of(original);
+            var oldRef = new InnerColorState.AssetRef { path = materialPath, localId = 1 };
+            Check(oldRef.Load<Material>() == material, "Legacy paths still resolve when the original is present");
+            Check(new InnerColorState.AssetRef { path = materialPath }.Load<Material>() == material,
+                "Legacy main assets can lack a local ID");
+            Check(new InnerColorState.AssetRef { path = materialPath, localId = 7 }.Load<Material>() == null,
+                "Legacy local IDs must match");
+            AssetDatabase.MoveAsset(materialPath, movedMaterial);
+            AssetDatabase.MoveAsset(meshPath, movedMesh);
+            Check(origin.Load<Material>() == material && meshRef.Load<Mesh>() == original,
+                "Original materials and meshes follow asset moves");
+            Check(origin.Key == originalKey, "A move must not change a generated material key");
+            var unrelated = new Material(new Shader()) { name = "Hair" };
+            var wrongMesh = new Mesh { name = "Source", subMeshCount = 1 };
+            Add(unrelated, materialPath); Add(wrongMesh, meshPath);
+            Check(origin.Load<Material>() == material && meshRef.Load<Mesh>() == original,
+                "Reusing a path and a local ID must not replace a moved source");
+            Check(origin.Load<Mesh>() == null, "A GUID also requires the right asset type");
+            AssetDatabase.LocalIdForTests = obj => 42;
+            Check(origin.Load<Material>() == null && meshRef.Load<Mesh>() == null,
+                "A different sub-asset under the right GUID must not be selected");
+            AssetDatabase.LocalIdForTests = obj => 1;
+            var inner = new Material(material) { name = "Generated" };
+            var generated = new Mesh { name = "Generated" };
+            var copyPath = folder + "/Materials/Identity.mat";
+            var generatedPath = folder + "/Meshes/Identity.asset";
+            Add(inner, copyPath); Add(generated, generatedPath);
+            var assignment = new InnerColorState.Assignment { rendererPath = "", rendererIndex = 0 };
+            var entry = new InnerColorState.MeshEntry
+            {
+                assignment = assignment, meshPath = generatedPath, materialPath = copyPath,
+                originalMesh = meshRef, originalMaterials = new[] { origin, InnerColorState.AssetRef.Of(null) }
+            };
+            var data = new InnerColorState.Data();
+            data.meshes.Add(entry);
+            var target = new BackupSnapshot();
+            target.extras.Add(new BackupSnapshot.ExtraState { key = "inner-color", json = JsonUtility.ToJson(data) });
+            target.renderers.Add(new BackupSnapshot.RendererState
+            {
+                path = "", rendererIndex = 0, hasMesh = true, mesh = null, materials = new Material[] { material, null, null }
+            });
+            var fallback = typeof(BackupService).GetMethod("Apply", Private);
+            hair.sharedMesh = generated; hair.sharedMaterials = new[] { material, inner, (Material)null };
+            fallback.Invoke(null, new object[] { avatar, target });
+            Check(hair.sharedMesh == original && hair.sharedMaterials.SequenceEqual(new Material[] { material, null }),
+                "History must use moved originals and preserve deliberately empty slots");
+            Check(target.renderers[0].mesh == null && target.renderers[0].materials.Length == 3,
+                "Restoring a backup must not rewrite the backup itself");
+            var live = new Mesh { name = "Current" };
+            var current = new Material[] { unrelated, inner };
+            hair.sharedMesh = live; hair.sharedMaterials = current;
+            var actual = guids[movedMesh]; guids[movedMesh] = Guid.NewGuid().ToString("N");
+            Check(meshRef.Load<Mesh>() == null, "Replacing the .meta file invalidates the recorded mesh identity");
+            fallback.Invoke(null, new object[] { avatar, target });
+            Check(hair.sharedMesh == live && hair.sharedMaterials.SequenceEqual(current),
+                "Missing original mesh must leave the live renderer intact");
+            guids[movedMesh] = actual;
+            var sourceGuid = guids[movedMaterial]; guids[movedMaterial] = Guid.NewGuid().ToString("N");
+            Check(origin.Load<Material>() == null, "Missing original material must not resolve to the old path");
+            hair.sharedMesh = live; hair.sharedMaterials = current;
+            fallback.Invoke(null, new object[] { avatar, target });
+            Check(hair.sharedMesh == live && hair.sharedMaterials.SequenceEqual(current),
+                "One missing original material must preserve all live slots and the mesh");
+            var ledger = new InnerColorState { data = data };
+            hair.sharedMesh = generated; hair.sharedMaterials = new[] { material, inner, (Material)null };
+            var rejected = false;
+            try { RestoreMeshes(avatar, ledger); }
+            catch (TargetInvocationException e) { rejected = e.InnerException is InvalidOperationException; }
+            Check(rejected && hair.sharedMesh == generated && hair.sharedMaterials[1] == inner,
+                "Reset must stop before consuming a ledger with a missing original material");
+            guids[movedMaterial] = sourceGuid;
+            var legacy = new InnerColorState.Entry { materialPath = copyPath };
+            legacy.assignments.Add(new InnerColorState.Assignment { rendererPath = "", slot = -1, original = origin });
+            legacy.assignments.Add(new InnerColorState.Assignment { rendererPath = "", slot = 0 });
+            legacy.assignments.Add(null);
+            legacy.assignments.Add(new InnerColorState.Assignment { rendererPath = "", slot = 1, original = origin });
+            hair.sharedMaterials = new[] { inner, inner };
+            bool success = true;
+            try { Restore(avatar, legacy); } catch (TargetInvocationException) { success = false; }
+            Check(success && hair.sharedMaterials.SequenceEqual(new[] { inner, material }),
+                "Ignore invalid legacy slots without skipping a later valid assignment");
+            var other = go.AddComponent<SkinnedMeshRenderer>();
+            hair.sharedMesh = original; hair.sharedMaterials = new Material[] { material, null };
+            other.sharedMesh = original; other.sharedMaterials = new Material[] { material };
+            var secondOriginal = InnerColorState.AssetRef.Of(unrelated);
+            var valid = new InnerColorState.MeshEntry
+            {
+                assignment = new InnerColorState.Assignment { rendererPath = "", rendererIndex = 1 },
+                meshPath = generatedPath, materialPath = copyPath, originalMesh = meshRef,
+                originalMaterials = new[] { secondOriginal }
+            };
+            ledger.data.meshes.Insert(0, valid);
+            guids[movedMaterial] = Guid.NewGuid().ToString("N");
+            hair.sharedMesh = generated; hair.sharedMaterials = new[] { inner, inner, (Material)null };
+            other.sharedMesh = generated; other.sharedMaterials = new[] { unrelated, inner };
+            try { RestoreMeshes(avatar, ledger); } catch (TargetInvocationException) { }
+            Check(other.sharedMesh == generated && other.sharedMaterials.Length == 2 && other.sharedMaterials[1] == inner,
+                "A late missing source must be detected before changing the first renderer");
+            guids[movedMaterial] = sourceGuid;
+            hair.sharedMesh = original; hair.sharedMaterials = new Material[] { material, null };
+            other.sharedMesh = original; other.sharedMaterials = new Material[] { material };
+            var undo = InnerColorAssetUndo.Begin(avatar);
+            var createdPath = folder + "/Materials/Replay_InnerColor.mat";
+            var created = new Material(material);
+            undo.Track(createdPath);
+            Add(created, createdPath);
+            hair.sharedMesh = generated; hair.sharedMaterials = new[] { material, created };
+            other.sharedMesh = generated; other.sharedMaterials = new[] { inner };
+            undo.Commit("restore");
+            guids[movedMaterial] = Guid.NewGuid().ToString("N");
+            Replay(undo, false);
+            Check(hair.sharedMesh == generated && hair.sharedMaterials.SequenceEqual(new[] { material, created }) &&
+                other.sharedMesh == generated && other.sharedMaterials[0] == inner,
+                "Undo must not partially reassign renderers if the target material has disappeared");
+            Check(File.Exists(createdPath), "Failed Undo must not delete its generated inputs");
+            guids[movedMaterial] = sourceGuid;
+            Replay(undo, true);
+            string finalPath = "Assets/Moved/FinalName.mat";
+            AssetDatabase.MoveAsset(movedMaterial, finalPath);
+            Replay(undo, false);
+            Check(hair.sharedMesh == original && hair.sharedMaterials.SequenceEqual(new Material[] { material, null }) &&
+                other.sharedMesh == original && other.sharedMaterials[0] == material,
+                "Undo must accept a moved source and keep deliberately empty slots");
+            Replay(undo, true);
+            Check(other.sharedMesh == generated && hair.sharedMaterials[1] != null &&
+                AssetDatabase.GetAssetPath(hair.sharedMaterials[1]) == createdPath,
+                "Redo must accept the re-imported generated material");
+        }
+
         private static void CheckFileConflicts()
         {
             var root = new GameObject("Guard");
