@@ -78,6 +78,7 @@
   "toggle.rebuild": "重新创建穿脱开关",
   "toggle.remove": "删除穿脱开关（还原）",
   "toggle.removeConfirm": "删除改変导航创建的穿脱开关，并将服装和配饰的显示状态恢复为最初创建前的状态吗？",
+  "toggle.conflict": "存在多个 KaihenNavi_Menu，或无法确认生成时的结构。重新创建或删除前，请检查同名对象、添加的子对象或组件以及切换目标。",
   "toggle.nothingPicked": "请勾选要加入菜单的项目。",
   "toggle.done": "已创建 {0} 个穿脱开关。上传后可在 VRChat 表情菜单的“穿脱”中使用。",
   "toggle.menuName": "穿脱",

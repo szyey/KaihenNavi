@@ -78,6 +78,7 @@
   "toggle.rebuild": "Rebuild clothing toggles",
   "toggle.remove": "Remove clothing toggles (restore)",
   "toggle.removeConfirm": "Remove the clothing toggles made by Kaihen Navi and restore the visibility of clothes and accessories to before they were first created?",
+  "toggle.conflict": "There is more than one KaihenNavi_Menu, or its generated structure could not be verified. Before rebuilding or removing it, check for duplicate names, added children or components, and missing toggle targets.",
   "toggle.nothingPicked": "Please check the items to add to the menu.",
   "toggle.done": "Created {0} outfit toggles. After uploading, find them under \"Outfit toggles\" in the VRChat expression menu.",
   "toggle.menuName": "Outfit toggles",

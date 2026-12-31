@@ -277,9 +277,17 @@ namespace Jeni.KaihenNavi
             return name;
         }
 
+        private static VRCExpressionParameters ExpressionParameters(VRCAvatarDescriptor avatar)
+        {
+            if (avatar.expressionParameters != null) return avatar.expressionParameters;
+            // MA は未指定のときだけ SDK の既定アセットを複製する。
+            var path = AssetDatabase.GUIDToAssetPath("03a6d797deb62f0429471c4e17ea99a7");
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<VRCExpressionParameters>(path);
+        }
+
         private static int AvatarParameterCost(VRCAvatarDescriptor avatar)
         {
-            var parameters = avatar.expressionParameters;
+            var parameters = ExpressionParameters(avatar);
             return parameters == null ? 0 : parameters.CalcTotalCost();
         }
 
@@ -297,8 +305,106 @@ namespace Jeni.KaihenNavi
             public bool Legacy;
         }
 
+        // 名前だけでは作成元を判別できない。旧版の親には OFF 用の Toggle がない。
+        // 手で追加された子・コンポーネントや、別アバターへの参照があれば丸ごとの削除を止める。
+        private static bool TryFindMenu(VRCAvatarDescriptor avatar, out Transform menu)
+        {
+            menu = null;
+            if (avatar == null) return false;
+            foreach (Transform child in avatar.transform)
+            {
+                if (child.name != MenuObjectName) continue;
+                if (menu != null) return false;
+                menu = child;
+            }
+            if (menu == null) return true;
+
+            var submenu = menu.GetComponent<ModularAvatarMenuItem>();
+            var off = menu.GetComponent<ModularAvatarObjectToggle>();
+            if (menu.childCount == 0 || menu.GetComponents<Component>().Length != (off == null ? 3 : 4) ||
+                menu.GetComponent<ModularAvatarMenuInstaller>() == null || submenu == null ||
+                submenu.MenuSource != SubmenuSource.Children || submenu.Control == null ||
+                submenu.Control.type != VRCExpressionsMenu.Control.ControlType.SubMenu) return false;
+
+            var targets = new HashSet<GameObject>();
+            foreach (Transform child in menu)
+            {
+                var item = child.GetComponent<ModularAvatarMenuItem>();
+                var toggle = child.GetComponent<ModularAvatarObjectToggle>();
+                if (child.GetComponents<Component>().Length != 3 || item == null || item.Control == null ||
+                    item.Control.type != VRCExpressionsMenu.Control.ControlType.Toggle ||
+                    toggle == null || toggle.Objects == null || toggle.Objects.Count != 1) return false;
+                var entry = toggle.Objects[0];
+                var target = entry.Object == null ? null : entry.Object.Get(toggle);
+                if (!entry.Active || target == null || target == avatar.gameObject ||
+                    !target.transform.IsChildOf(avatar.transform) || target.transform.IsChildOf(menu) ||
+                    !targets.Add(target)) return false;
+
+                if (child.childCount == 0)
+                {
+                    // 表示状態の目印を持たない従来形式は、生成したパラメーター名も照合する。
+                    var parameter = item.Control.parameter?.name;
+                    if (string.IsNullOrEmpty(parameter) || !parameter.StartsWith(ParameterPrefix, System.StringComparison.Ordinal))
+                        return false;
+                    continue;
+                }
+                var marker = child.GetChild(0);
+                if (off == null || child.childCount != 1 || marker.name != VisibilityName ||
+                    marker.gameObject.tag != "EditorOnly" || marker.childCount != 0 ||
+                    marker.GetComponents<Component>().Length != 1) return false;
+            }
+            if (off == null) return true;
+            if (off.Objects == null || off.Objects.Count != targets.Count) return false;
+            foreach (var entry in off.Objects)
+                if (entry.Active || entry.Object == null || !targets.Remove(entry.Object.Get(off))) return false;
+            return true;
+        }
+
+        private static bool CanEditMenu(VRCAvatarDescriptor avatar)
+        {
+            if (TryFindMenu(avatar, out _)) return true;
+            EditorUtility.DisplayDialog(L10n.Tr("app.name"), L10n.Tr("toggle.conflict"), L10n.Tr("dialog.ok"));
+            return false;
+        }
+
+        // 既存の脱ぎ着項目は同じ名前を保ち、新規分だけほかの機能と共有しない名前を選ぶ。
+        private static HashSet<string> ReservedNames(VRCAvatarDescriptor avatar, Transform menu)
+        {
+            var names = new HashSet<string>();
+            var parameters = ExpressionParameters(avatar);
+            if (parameters != null && parameters.parameters != null)
+                foreach (var p in parameters.parameters)
+                    if (p != null && !string.IsNullOrEmpty(p.name)) names.Add(p.name);
+            foreach (var component in avatar.GetComponentsInChildren<ModularAvatarParameters>(true))
+            {
+                if (component.parameters == null || IsEditorOnly(component.transform, avatar.transform)) continue;
+                foreach (var p in component.parameters)
+                {
+                    if (p.isPrefix) continue;
+                    if (!string.IsNullOrEmpty(p.nameOrPrefix)) names.Add(p.nameOrPrefix);
+                    if (!string.IsNullOrEmpty(p.remapTo)) names.Add(p.remapTo);
+                }
+            }
+            foreach (var item in avatar.GetComponentsInChildren<ModularAvatarMenuItem>(true))
+            {
+                if (item.Control == null || (menu != null && item.transform.IsChildOf(menu)) ||
+                    IsEditorOnly(item.transform, avatar.transform)) continue;
+                var name = item.Control.parameter?.name;
+                if (!string.IsNullOrEmpty(name)) names.Add(name);
+                if (item.Control.subParameters == null) continue;
+                foreach (var sub in item.Control.subParameters)
+                    if (sub != null && !string.IsNullOrEmpty(sub.name)) names.Add(sub.name);
+            }
+            return names;
+        }
+
         private static void BuildWithModularAvatar(FeatureContext ctx, VisualElement root, List<Candidate> candidates)
         {
+            if (!TryFindMenu(ctx.Avatar, out var menuRoot))
+            {
+                root.Add(Ui.Notice(L10n.Tr("toggle.conflict"), "warn"));
+                return;
+            }
             var existing = ReadExisting(ctx.Avatar);
             foreach (var e in existing)
             {
@@ -348,16 +454,17 @@ namespace Jeni.KaihenNavi
                         return;
                     }
 
-                    CreateMenu(ctx, targets);
+                    if (!CreateMenu(ctx, targets)) return;
                     ctx.Tell(L10n.Tr("toggle.done", targets.Count));
                     ctx.Rebuild();
                 },
                 "kn-button--primary"));
 
-            if (ctx.Avatar.transform.Find(MenuObjectName) != null)
+            if (menuRoot != null)
             {
                 buttons.Add(Ui.Button(L10n.Tr("toggle.remove"), () =>
                 {
+                    if (!CanEditMenu(ctx.Avatar)) return;
                     if (!EditorUtility.DisplayDialog(L10n.Tr("app.name"), L10n.Tr("toggle.removeConfirm"),
                             L10n.Tr("toggle.remove"), L10n.Tr("dialog.cancel"))) return;
                     ctx.BeginEdit();
@@ -365,7 +472,11 @@ namespace Jeni.KaihenNavi
                     Undo.IncrementCurrentGroup();
                     var group = Undo.GetCurrentGroup();
                     Undo.SetCurrentGroupName(L10n.Tr("undo.toggleRemove"));
-                    RemoveMenu(ctx.Avatar, L10n.Tr("undo.toggleRemove"));
+                    if (!RemoveMenu(ctx.Avatar, L10n.Tr("undo.toggleRemove")))
+                    {
+                        ctx.CancelEdit();
+                        return;
+                    }
                     ctx.CompleteEdit(group);
                     ctx.Rebuild();
                 }));
@@ -383,7 +494,7 @@ namespace Jeni.KaihenNavi
         private static int ModularAvatarParameterCost(VRCAvatarDescriptor avatar)
         {
             var counted = new HashSet<string>();
-            var expression = avatar.expressionParameters;
+            var expression = ExpressionParameters(avatar);
             if (expression != null && expression.parameters != null)
             {
                 foreach (var p in expression.parameters)
@@ -456,8 +567,7 @@ namespace Jeni.KaihenNavi
         private static List<ExistingToggle> ReadExisting(VRCAvatarDescriptor avatar)
         {
             var result = new List<ExistingToggle>();
-            var menuRoot = avatar.transform.Find(MenuObjectName);
-            if (menuRoot == null) return result;
+            if (!TryFindMenu(avatar, out var menuRoot) || menuRoot == null) return result;
 
             foreach (var item in menuRoot.GetComponentsInChildren<ModularAvatarMenuItem>(true))
             {
@@ -493,41 +603,35 @@ namespace Jeni.KaihenNavi
         }
 
         /// <summary>前回作ったメニューを消す。古い版が非表示にした対象は表示に戻す。</summary>
-        private static void RemoveMenu(VRCAvatarDescriptor avatar, string undoName, bool restoreVisibility = true)
+        private static bool RemoveMenu(VRCAvatarDescriptor avatar, string undoName, bool restoreVisibility = true)
         {
+            if (!TryFindMenu(avatar, out var menuRoot)) return false;
+            if (menuRoot == null) return true;
             if (restoreVisibility)
-            {
                 foreach (var e in ReadExisting(avatar)) RestoreLegacyVisibility(e, undoName);
-            }
-
-            var menuRoot = avatar.transform.Find(MenuObjectName);
-            if (menuRoot != null) Undo.DestroyObjectImmediate(menuRoot.gameObject);
+            Undo.DestroyObjectImmediate(menuRoot.gameObject);
+            return true;
         }
 
-        private static void CreateMenu(FeatureContext ctx, List<Candidate> targets)
+        private static bool CreateMenu(FeatureContext ctx, List<Candidate> targets)
         {
             var avatar = ctx.Avatar;
             var undoName = L10n.Tr("undo.toggle");
-
-            ctx.BeginEdit();
-            UndoHelper.Separate();
-            Undo.IncrementCurrentGroup();
-            var group = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName(undoName);
-
+            if (!CanEditMenu(avatar)) return false;
             var previous = ReadExisting(avatar);
-            // チェックを外した項目は、その切り替えを削除するので、古い版が非表示にしたものだけ表示に戻す。
-            foreach (var old in previous.Where(e => !targets.Any(c => c.Target == e.Target))) RestoreLegacyVisibility(old, undoName);
-            // 作り直しでも現在の表示は変えず、最初に作る前の状態を引き継ぐ。
-            RemoveMenu(avatar, undoName, false);
-
-            // 残す項目は前のパラメータ名をそのまま使う（名前を作り直すと、保存された状態や OSC が別の服に付いてしまう）。
-            // 新しい項目には、前のメニューで使っていた名前（外した項目の分も）と重ならない名前を作る
-            var used = new HashSet<string>(previous.Select(e => e.Parameter).Where(n => !string.IsNullOrEmpty(n)));
+            var current = avatar.transform.Find(MenuObjectName);
+            var used = ReservedNames(avatar, current);
+            used.UnionWith(previous.Select(e => e.Parameter).Where(n => !string.IsNullOrEmpty(n)));
             var reused = new HashSet<string>();
             var data = new MenuData { menuName = L10n.Tr("toggle.menuName") };
             foreach (var c in targets)
             {
+                if (c.Target == null || c.Target == avatar.gameObject || !c.Target.transform.IsChildOf(avatar.transform) ||
+                    (current != null && c.Target.transform.IsChildOf(current)))
+                {
+                    EditorUtility.DisplayDialog(L10n.Tr("app.name"), L10n.Tr("toggle.conflict"), L10n.Tr("dialog.ok"));
+                    return false;
+                }
                 var label = string.IsNullOrEmpty(c.Label) ? c.Target.name : c.Label;
                 var old = previous.FirstOrDefault(e => e.Target == c.Target);
                 var parameter = old != null && !string.IsNullOrEmpty(old.Parameter) && reused.Add(old.Parameter)
@@ -546,13 +650,36 @@ namespace Jeni.KaihenNavi
                 });
             }
 
-            var menuRoot = BuildMenu(avatar, data, undoName);
-
-            // activeSelf は変更しない。OFF 側も MA の部品に任せる。
-            // 既定値（Menu Item.isDefault）とシーンの表示状態は別の値として扱う。
-            ctx.NoteCreated(menuRoot);
-            ctx.CompleteEdit(group);
-            EditorGUIUtility.PingObject(menuRoot);
+            ctx.BeginEdit();
+            UndoHelper.Separate();
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(undoName);
+            try
+            {
+                if (!RemoveMenu(avatar, undoName, false))
+                {
+                    ctx.CancelEdit();
+                    return false;
+                }
+                foreach (var old in previous.Where(e => !targets.Any(c => c.Target == e.Target)))
+                    RestoreLegacyVisibility(old, undoName);
+                var menuRoot = BuildMenu(avatar, data, undoName);
+                if (menuRoot == null) throw new System.InvalidOperationException(L10n.Tr("toggle.conflict"));
+                ctx.NoteCreated(menuRoot);
+                ctx.CompleteEdit(group);
+                EditorGUIUtility.PingObject(menuRoot);
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                Undo.FlushUndoRecordObjects();
+                Undo.RevertAllDownToGroup(group);
+                ctx.CancelEdit();
+                Debug.LogException(e);
+                EditorUtility.DisplayDialog(L10n.Tr("app.name"), L10n.Tr("toggle.conflict"), L10n.Tr("dialog.ok"));
+                return false;
+            }
         }
 
         /// <summary>
@@ -562,6 +689,16 @@ namespace Jeni.KaihenNavi
         internal static GameObject BuildMenu(VRCAvatarDescriptor avatar, MenuData data, string undoName)
         {
             // 親：Expressions メニューに「脱ぎ着」サブメニューを追加する
+            if (avatar.transform.Find(MenuObjectName) != null)
+                throw new System.InvalidOperationException(L10n.Tr("toggle.conflict"));
+            // 移動や削除で全対象が見つからない旧履歴から、空のメニューを作らない。
+            if (data?.items == null) return null;
+            var specs = data.items.Where(i => i != null && !string.IsNullOrEmpty(i.targetPath) &&
+                HierarchyPath.Find(avatar.transform, i.targetPath) != null).ToList();
+            if (specs.Count == 0) return null;
+            // パラメーター名を記録していない旧履歴は、ほかの項目と重ならない名前を補う。
+            var used = ReservedNames(avatar, null);
+            used.UnionWith(specs.Where(i => !string.IsNullOrEmpty(i.parameter)).Select(i => i.parameter));
             var menuRoot = new GameObject(MenuObjectName);
             Undo.RegisterCreatedObjectUndo(menuRoot, undoName);
             Undo.SetTransformParent(menuRoot.transform, avatar.transform, undoName);
@@ -585,7 +722,7 @@ namespace Jeni.KaihenNavi
             var off = Undo.AddComponent<ModularAvatarObjectToggle>(menuRoot);
             Undo.RecordObject(off, undoName);
             off.Objects = new List<ToggledObject>();
-            foreach (var spec in data.items)
+            foreach (var spec in specs)
             {
                 var target = HierarchyPath.Find(avatar.transform, spec.targetPath);
                 if (target == null) continue;
@@ -594,7 +731,7 @@ namespace Jeni.KaihenNavi
                 off.Objects.Add(new ToggledObject { Object = reference, Active = false });
             }
 
-            foreach (var spec in data.items)
+            foreach (var spec in specs)
             {
                 var target = HierarchyPath.Find(avatar.transform, spec.targetPath);
                 if (target == null) continue;
@@ -611,7 +748,11 @@ namespace Jeni.KaihenNavi
                 {
                     name = spec.label,
                     type = VRCExpressionsMenu.Control.ControlType.Toggle,
-                    parameter = new VRCExpressionsMenu.Control.Parameter { name = spec.parameter },
+                    parameter = new VRCExpressionsMenu.Control.Parameter
+                    {
+                        name = string.IsNullOrEmpty(spec.parameter)
+                            ? ParameterName(spec.label ?? target.name, used) : spec.parameter,
+                    },
                     value = 1f,
                 };
                 item.isSynced = true;
@@ -642,8 +783,7 @@ namespace Jeni.KaihenNavi
         /// <summary>今あるメニューを MenuData にする（バックアップ用）。メニューが無ければ null。</summary>
         internal static MenuData ReadMenu(VRCAvatarDescriptor avatar)
         {
-            var menuRoot = avatar.transform.Find(MenuObjectName);
-            if (menuRoot == null) return null;
+            if (!TryFindMenu(avatar, out var menuRoot) || menuRoot == null) return null;
 
             var data = new MenuData();
             var rootItem = menuRoot.GetComponent<ModularAvatarMenuItem>();
@@ -677,8 +817,35 @@ namespace Jeni.KaihenNavi
         internal static void RestoreMenu(VRCAvatarDescriptor avatar, MenuData data, string undoName)
         {
             if (data.items == null) return;
-            var root = avatar.transform.Find(MenuObjectName);
+            if (!TryFindMenu(avatar, out var root)) throw new System.InvalidOperationException(L10n.Tr("toggle.conflict"));
             if (root == null) { BuildMenu(avatar, data, undoName); return; }
+            var items = root.GetComponentsInChildren<ModularAvatarMenuItem>(true).Where(i => i.transform != root).ToList();
+            var changes = new Dictionary<ModularAvatarMenuItem, MenuItemData>();
+            var targets = new Dictionary<ModularAvatarMenuItem, GameObject>();
+            foreach (var item in items)
+            {
+                var toggle = item.GetComponent<ModularAvatarObjectToggle>();
+                targets[item] = toggle.Objects[0].Object.Get(toggle);
+            }
+            foreach (var spec in data.items)
+            {
+                if (spec == null) continue;
+                var t = string.IsNullOrEmpty(spec.itemPath) ? null : HierarchyPath.Find(root, spec.itemPath);
+                var item = t == null ? null : t.GetComponent<ModularAvatarMenuItem>();
+                if (item == null && !string.IsNullOrEmpty(spec.parameter))
+                    item = items.FirstOrDefault(i => i.transform != root && i.Control != null &&
+                        i.Control.parameter != null && i.Control.parameter.name == spec.parameter);
+                if (item == null || !targets.ContainsKey(item)) continue;
+                changes[item] = spec;
+                if (string.IsNullOrEmpty(spec.targetPath)) continue;
+                var target = HierarchyPath.Find(avatar.transform, spec.targetPath);
+                if (target != null && target != avatar.transform && !target.IsChildOf(root))
+                    targets[item] = target.gameObject;
+            }
+            // 同じ対象を二重に切り替える履歴は、どの部品も書き換える前に中止する。
+            if (targets.Values.Distinct().Count() != targets.Count)
+                throw new System.InvalidOperationException(L10n.Tr("toggle.conflict"));
+
             var rootItem = root.GetComponent<ModularAvatarMenuItem>();
             if (rootItem != null && rootItem.Control != null)
             {
@@ -688,33 +855,30 @@ namespace Jeni.KaihenNavi
                 EditorUtility.SetDirty(rootItem);
             }
 
-            var items = root.GetComponentsInChildren<ModularAvatarMenuItem>(true);
-            foreach (var spec in data.items)
+            var changedTargets = false;
+            foreach (var pair in changes)
             {
-                if (spec == null) continue;
-                var t = string.IsNullOrEmpty(spec.itemPath) ? null : HierarchyPath.Find(root, spec.itemPath);
-                var item = t == null ? null : t.GetComponent<ModularAvatarMenuItem>();
-                if (item == null && !string.IsNullOrEmpty(spec.parameter))
-                    item = items.FirstOrDefault(i => i.transform != root && i.Control != null &&
-                        i.Control.parameter != null && i.Control.parameter.name == spec.parameter);
-                if (item == null) continue;
+                var item = pair.Key;
+                var spec = pair.Value;
                 Undo.RecordObject(item, undoName);
                 item.isDefault = spec.isDefault;
                 if (item.Control != null)
                 {
                     item.Control.name = spec.label;
-                    item.Control.parameter = new VRCExpressionsMenu.Control.Parameter { name = spec.parameter };
+                    if (!string.IsNullOrEmpty(spec.parameter))
+                        item.Control.parameter = new VRCExpressionsMenu.Control.Parameter { name = spec.parameter };
                 }
                 PrefabUtility.RecordPrefabInstancePropertyModifications(item);
                 EditorUtility.SetDirty(item);
 
                 var toggle = item.GetComponent<ModularAvatarObjectToggle>();
-                var target = HierarchyPath.Find(avatar.transform, spec.targetPath);
-                if (toggle != null && target != null)
+                var target = targets[item];
+                if (toggle.Objects[0].Object.Get(toggle) != target)
                 {
+                    changedTargets = true;
                     Undo.RecordObject(toggle, undoName);
                     var reference = new AvatarObjectReference();
-                    reference.Set(target.gameObject);
+                    reference.Set(target);
                     toggle.Objects = new List<ToggledObject> { new ToggledObject { Object = reference, Active = true } };
                     PrefabUtility.RecordPrefabInstancePropertyModifications(toggle);
                     EditorUtility.SetDirty(toggle);
@@ -727,6 +891,21 @@ namespace Jeni.KaihenNavi
                     visibility.gameObject.SetActive(spec.originalActive);
                     PrefabUtility.RecordPrefabInstancePropertyModifications(visibility.gameObject);
                 }
+            }
+
+            // 子が ON にする対象と、親が OFF にする対象をそろえる。旧版の親には追加しない。
+            var off = root.GetComponent<ModularAvatarObjectToggle>();
+            if (changedTargets && off != null)
+            {
+                Undo.RecordObject(off, undoName);
+                off.Objects = items.Select(item =>
+                {
+                    var reference = new AvatarObjectReference();
+                    reference.Set(targets[item]);
+                    return new ToggledObject { Object = reference, Active = false };
+                }).ToList();
+                PrefabUtility.RecordPrefabInstancePropertyModifications(off);
+                EditorUtility.SetDirty(off);
             }
         }
 #else
