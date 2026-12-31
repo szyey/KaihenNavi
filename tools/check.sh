@@ -35,6 +35,14 @@ mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 -define:INNER_COLOR_ASSET_
     "$here/tests/InnerColorTriangleTests.cs" "$here/tests/InnerColorAssetTests.cs"
 mono "$out/InnerColorTests.exe"
 
+# 明るさメニューを同名アバターに作っても、前のファイルと参照が残るか。
+echo "== LightMenu"
+mcs -nologo -langversion:7 -warnaserror+ -nowarn:0618 -define:KAIHENNAVI_MA,INNER_COLOR_ASSET_TESTS \
+    -r:System.Core.dll -out:"$out/LightMenuTests.exe" \
+    "$here/stubs/UnityStubs.cs" "$here/stubs/VrcAndMaStubs.cs" "${files[@]}" \
+    "$here/tests/LightMenuTests.cs"
+mono "$out/LightMenuTests.exe"
+
 # 言語ファイルのキーがそろっているか
 python3 - "$src/Localization" <<'EOF'
 import json, sys, os

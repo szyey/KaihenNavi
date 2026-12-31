@@ -582,6 +582,8 @@
   "light.anchor.done": "밝기 기준을 맞췄습니다.",
   "undo.lightAnchor": "KaihenNavi: 밝기 기준 맞추기",
   "light.slider.title": "게임 안에서 밝기 바꾸기",
+  "light.slider.conflict": "KaihenNavi_LightMenu라는 이름의 오브젝트가 여러 개이거나 구성이 달라서 변경할 수 없습니다. 아바타 바로 아래에 있는 같은 이름의 오브젝트와 설정을 확인하세요.",
+  "light.slider.failed": "밝기 슬라이더를 만들 수 없습니다. 저장 위치와 콘솔 메시지를 확인하세요.",
   "light.slider.intro": "아바타 메뉴에 「밝기」 슬라이더를 추가합니다. 어두운 월드에서도 직접 밝기를 올릴 수 있습니다.",
   "light.slider.add": "메뉴에 슬라이더 추가",
   "light.slider.active": "메뉴의 「밝기」로 바꿀 수 있습니다 ({0}개 부품).",

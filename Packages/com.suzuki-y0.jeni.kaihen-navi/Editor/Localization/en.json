@@ -582,6 +582,8 @@
   "light.anchor.done": "Lighting reference matched.",
   "undo.lightAnchor": "KaihenNavi: Match lighting reference",
   "light.slider.title": "Change brightness in-game",
+  "light.slider.conflict": "There are multiple objects named KaihenNavi_LightMenu or the setup has changed. Check the objects directly under the avatar and their settings before editing.",
+  "light.slider.failed": "Could not create the brightness slider. Check the save location and the Console.",
   "light.slider.intro": "Adds a \"Brightness\" slider to the avatar menu, so you can brighten yourself in dark worlds.",
   "light.slider.add": "Add slider to menu",
   "light.slider.active": "Adjust it with \"Brightness\" in the menu ({0} parts).",
